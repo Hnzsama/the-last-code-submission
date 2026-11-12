@@ -92,9 +92,6 @@ class Game:
         self._health_check_timer: float = 0.0
         self._check_ai_connectivity()
 
-        # Start background pre-fetching of AI questions
-        self._prefetch_ai_questions()
-
     @property
     def remaining_time(self) -> float:
         return self.__remaining_time
@@ -109,18 +106,6 @@ class Game:
             self._ai_online = self._ai_service.check_health()
         threading.Thread(target=_ping, daemon=True).start()
 
-    def _prefetch_ai_questions(self) -> None:
-        """Pre-fetches questions in the background using the fast JSON Ollama prompt."""
-        def _fetch():
-            for q_type, cat in [("pilihan_ganda", "dasar"), ("pemahaman", "dasar"), ("ngoding", "lanjutan")]:
-                self._ai_service.fetch_question_async(
-                    category=cat,
-                    question_type=q_type,
-                    on_success=lambda q: self.quiz_manager.queue_ai_question(q),
-                    on_error=None,
-                )
-        threading.Thread(target=_fetch, daemon=True).start()
-
     def reset_game(self) -> None:
         """Resets the game state for a new run."""
         self._player = Player(initial_lane=1, base_speed=300.0)
@@ -131,7 +116,6 @@ class Game:
         self._spawn_timer = 0.0
         self._game_over_reason = ""
         self.state = GameState.PLAYING
-        self._prefetch_ai_questions()
 
     # --- Core Loop Methods from UML ---
     def run(self) -> None:
@@ -210,8 +194,6 @@ class Game:
                             self._player.add_score(100)
                             # Resume running!
                             self.state = GameState.PLAYING
-                            # Trigger pre-fetch of next fresh AI question
-                            self._prefetch_ai_questions()
                         else:
                             # Wrong answer -> Game Over
                             self._game_over_reason = "Jawaban kuis salah! Tugas gagal dikumpulkan tepat waktu."

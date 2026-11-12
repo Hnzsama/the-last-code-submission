@@ -61,6 +61,26 @@ class QuizView:
         header_surf = self._font_header.render(header_text, True, (255, 215, 0))
         self._screen.blit(header_surf, (mx + 20, my + 15))
 
+        # AI Badge Indicator
+        if question.is_ai_generated:
+            badge_text = "🤖 AI LIVE (qwen3:4b)"
+            badge_bg = (16, 80, 50)
+            badge_border = (60, 220, 140)
+            badge_color = (120, 255, 180)
+        else:
+            badge_text = "💾 OFFLINE FALLBACK"
+            badge_bg = (60, 40, 20)
+            badge_border = (200, 140, 60)
+            badge_color = (255, 200, 100)
+
+        badge_surf = self._font_hint.render(badge_text, True, badge_color)
+        badge_w = badge_surf.get_width() + 16
+        badge_h = 24
+        badge_rect = pygame.Rect(mx + modal_w - badge_w - 20, my + 15, badge_w, badge_h)
+        pygame.draw.rect(self._screen, badge_bg, badge_rect, border_radius=5)
+        pygame.draw.rect(self._screen, badge_border, badge_rect, width=1, border_radius=5)
+        self._screen.blit(badge_surf, (badge_rect.x + 8, badge_rect.y + 4))
+
         # 2. Quiz Timer Countdown Bar
         timer_ratio = max(0.0, min(1.0, quiz_timer / max(1.0, quiz_duration)))
         bar_w = modal_w - 40

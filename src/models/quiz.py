@@ -32,6 +32,7 @@ class Question:
         question_type: QuestionType = QuestionType.PILIHAN_GANDA,
         code_snippet: str = "",
         explanation: str = "",
+        is_ai_generated: bool = False,
     ):
         self._question_text = question_text
         self._options = list(options)
@@ -40,6 +41,7 @@ class Question:
         self._question_type = question_type
         self._code_snippet = code_snippet
         self._explanation = explanation
+        self._is_ai_generated = is_ai_generated
 
     @property
     def question_text(self) -> str:
@@ -69,6 +71,10 @@ class Question:
     def explanation(self) -> str:
         return self._explanation
 
+    @property
+    def is_ai_generated(self) -> bool:
+        return self._is_ai_generated
+
     def is_correct(self, choice: int) -> bool:
         """Validates the user's choice against the correct answer index."""
         return choice == self._correct_answer
@@ -88,9 +94,59 @@ class QuizManager:
         self._quiz_duration: float = self.DEFAULT_QUIZ_DURATION
         self._ai_service = ai_service
         self._ai_question_queue: List[Question] = []
+        self._is_worker_running = True
+        self._worker_thread = None
 
         # Load built-in fallback questions covering: Pemrograman, OOP, Basis Data, Algoritma
         self._load_default_questions()
+
+        # Start continuous background worker to keep AI question queue full
+        if self._ai_service:
+            self._start_ai_worker()
+
+    def _start_ai_worker(self) -> None:
+        """Starts a background daemon thread that keeps the AI question queue filled."""
+        import threading
+        import time
+
+        def _worker_loop():
+            # Initial slight delay so game engine can initialize
+            time.sleep(0.5)
+            while self._is_worker_running:
+                # Count current AI questions by category
+                dasar_count = sum(1 for q in self._ai_question_queue if q.category == "dasar")
+                lanjutan_count = sum(1 for q in self._ai_question_queue if q.category == "lanjutan")
+
+                # Target at least 2 questions for each category
+                if dasar_count < 2 or lanjutan_count < 2:
+                    if dasar_count <= lanjutan_count:
+                        cat = "dasar"
+                        q_type = random.choice(["pilihan_ganda", "pemahaman"])
+                    else:
+                        cat = "lanjutan"
+                        q_type = "ngoding"
+
+                    # Fetch question from Ollama
+                    if hasattr(self._ai_service, "fetch_question_sync"):
+                        new_q = self._ai_service.fetch_question_sync(category=cat, question_type=q_type)
+                        if new_q:
+                            self.queue_ai_question(new_q)
+                            # Small breather between requests
+                            time.sleep(1.0)
+                            continue
+
+                # Sleep before checking queue again
+                time.sleep(2.0)
+
+        self._worker_thread = threading.Thread(target=_worker_loop, daemon=True)
+        self._worker_thread.start()
+
+    @property
+    def ai_queue_count(self) -> int:
+        return len(self._ai_question_queue)
+
+    def has_ai_question(self, category: str = "dasar") -> bool:
+        return any(q.category == category for q in self._ai_question_queue)
 
     @property
     def current_question(self) -> Optional[Question]:
@@ -142,7 +198,18 @@ class QuizManager:
                 self._ai_question_queue.remove(q)
                 return q
 
-        # 2. Draw from randomized question bank
+        # 2. If no exact category match, use ANY ready AI question
+        if self._ai_question_queue:
+            return self._ai_question_queue.pop(0)
+
+        # 3. If queue is temporarily empty, try an on-demand direct fetch from Ollama
+        if self._ai_service and hasattr(self._ai_service, "fetch_question_sync"):
+            q_type = "ngoding" if category == "lanjutan" else "pilihan_ganda"
+            ai_q = self._ai_service.fetch_question_sync(category=category, question_type=q_type)
+            if ai_q:
+                return ai_q
+
+        # 4. Fallback to pre-cached questions only if Ollama is offline/unreachable
         filtered = [q for q in self._questions if q.category == category]
         if not filtered:
             filtered = self._questions

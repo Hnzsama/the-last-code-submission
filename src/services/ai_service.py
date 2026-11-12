@@ -86,6 +86,47 @@ class OllamaAIService(BaseAIService):
         except Exception:
             return False
 
+    def fetch_question_sync(
+        self,
+        category: str = "dasar",
+        question_type: str = "pilihan_ganda",
+    ) -> Optional[Question]:
+        """
+        Synchronously fetches a question from Ollama.
+        Useful for worker threads or on-demand loading modals.
+        """
+        try:
+            prompt_content = self._build_prompt(category, question_type)
+            endpoint = f"{self._base_url}/api/chat"
+
+            payload = {
+                "model": self._model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": prompt_content,
+                    }
+                ],
+                "think": False,
+                "stream": False,
+                "format": "json",
+                "options": {
+                    "temperature": 0.35,
+                    "num_predict": 600,
+                },
+            }
+
+            resp = requests.post(endpoint, json=payload, timeout=self._timeout)
+            if resp.status_code == 200:
+                data = resp.json()
+                content_str = data.get("message", {}).get("content", "{}")
+                parsed_json = json.loads(content_str)
+                return self._parse_json_to_question(parsed_json, category, question_type)
+        except Exception as e:
+            self._last_error = str(e)
+            return None
+        return None
+
     def fetch_question_async(
         self,
         category: str = "dasar",
@@ -99,74 +140,50 @@ class OllamaAIService(BaseAIService):
         """
         def _worker():
             self._is_loading = True
-            try:
-                prompt_content = self._build_prompt(category, question_type)
-                endpoint = f"{self._base_url}/api/chat"
-
-                # Ultra-fast payload format requested by user
-                payload = {
-                    "model": self._model,
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": prompt_content,
-                        }
-                    ],
-                    "think": False,
-                    "stream": False,
-                    "format": "json",
-                    "options": {
-                        "temperature": 0.4,
-                        "num_predict": 220,
-                    },
-                }
-
-                resp = requests.post(endpoint, json=payload, timeout=self._timeout)
-
-                if resp.status_code == 200:
-                    data = resp.json()
-                    content_str = data.get("message", {}).get("content", "{}")
-                    parsed_json = json.loads(content_str)
-                    question_obj = self._parse_json_to_question(parsed_json, category, question_type)
-                    self._is_loading = False
-                    if on_success and question_obj:
-                        on_success(question_obj)
-                else:
-                    self._is_loading = False
-                    if on_error:
-                        on_error(f"HTTP {resp.status_code}: {resp.text}")
-
-            except Exception as e:
-                self._is_loading = False
+            question = self.fetch_question_sync(category, question_type)
+            self._is_loading = False
+            if question:
+                if on_success:
+                    on_success(question)
+            else:
                 if on_error:
-                    on_error(str(e))
+                    on_error(self._last_error or "Gagal membuat soal dari AI")
 
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()
 
     def _build_prompt(self, category: str, q_type: str) -> str:
         """Crafts a compact prompt instructing Qwen to output clean JSON."""
-        topics = ["Pemrograman Python", "Prinsip OOP", "Basis Data SQL", "Algoritma dan Struktur Data"]
+        topics = [
+            "Pemrograman Python",
+            "Prinsip OOP (Inheritance, Polymorphism, Encapsulation)",
+            "Basis Data SQL dan Query",
+            "Struktur Data (Stack, Queue, List, Tree)",
+            "Algoritma dan Kompleksitas Waktu",
+        ]
         topic = random.choice(topics)
 
         if q_type == "ngoding":
             instruction = (
-                f"Buat 1 soal tipe 'NGODING' (tebak output / lengkapi baris kode Python) tentang {topic}. "
-                "Tingkat: lanjutan. Berikan potongan kode pendek pada field 'code'. "
-                "Berikan 4 pilihan jawaban singkat di 'options', dan 'correct_index' (0, 1, 2, atau 3). "
-                "Jawab HANYA JSON: {\"question\": \"...\", \"code\": \"...\", \"options\": [\"...\",\"...\",\"...\",\"...\"], \"correct_index\": 0, \"explanation\": \"...\"}"
+                f"Buat 1 soal kuis Informatika tipe NGODING (tebak output / kode Python) tentang {topic}. "
+                "Tingkat: lanjutan. Berikan potongan kode Python singkat di field 'code'. "
+                "Berikan 4 opsi jawaban BERUPA NILAI/HASIL OUTPUT (JANGAN HANYA HURUF A/B/C/D) di 'options', dan 'correct_index' (0, 1, 2, atau 3). "
+                "Jawab HANYA JSON persis format ini: "
+                "{\"question\": \"...\", \"code\": \"...\", \"options\": [\"pilihan 1\",\"pilihan 2\",\"pilihan 3\",\"pilihan 4\"], \"correct_index\": 0}"
             )
         elif q_type == "pemahaman":
             instruction = (
-                f"Buat 1 soal tipe 'PEMAHAMAN KONSEP' tentang {topic} untuk mahasiswa Informatika. "
-                "Berikan 4 pilihan jawaban di 'options' dan 'correct_index' (0-3). "
-                "Jawab HANYA JSON: {\"question\": \"...\", \"code\": \"\", \"options\": [\"...\",\"...\",\"...\",\"...\"], \"correct_index\": 0, \"explanation\": \"...\"}"
+                f"Buat 1 soal kuis Informatika tipe PEMAHAMAN KONSEP tentang {topic} untuk mahasiswa Informatika. "
+                "Berikan 4 opsi jawaban deskriptif yang jelas (JANGAN HANYA HURUF A/B/C/D) di 'options' dan 'correct_index' (0, 1, 2, atau 3). Field 'code' kosongkan saja. "
+                "Jawab HANYA JSON persis format ini: "
+                "{\"question\": \"...\", \"code\": \"\", \"options\": [\"pilihan 1\",\"pilihan 2\",\"pilihan 3\",\"pilihan 4\"], \"correct_index\": 0}"
             )
         else:  # pilihan_ganda
             instruction = (
                 f"Buat 1 soal kuis pilihan ganda dasar tentang {topic} untuk mahasiswa Informatika. "
-                "Berikan 4 pilihan jawaban di 'options' dan 'correct_index' (0-3). "
-                "Jawab HANYA JSON: {\"question\": \"...\", \"code\": \"\", \"options\": [\"...\",\"...\",\"...\",\"...\"], \"correct_index\": 0, \"explanation\": \"...\"}"
+                "Berikan 4 opsi jawaban deskriptif yang jelas (JANGAN HANYA HURUF A/B/C/D) di 'options' dan 'correct_index' (0, 1, 2, atau 3). Field 'code' kosongkan saja. "
+                "Jawab HANYA JSON persis format ini: "
+                "{\"question\": \"...\", \"code\": \"\", \"options\": [\"pilihan 1\",\"pilihan 2\",\"pilihan 3\",\"pilihan 4\"], \"correct_index\": 0}"
             )
 
         return instruction
@@ -201,9 +218,45 @@ class OllamaAIService(BaseAIService):
                 question_type=type_enum,
                 code_snippet=code,
                 explanation=explanation,
+                is_ai_generated=True,
             )
         except Exception:
             return None
+
+
+class MockAIService(BaseAIService):
+    """
+    Mock AI Service for testing or offline demonstrations.
+    Inherits from BaseAIService.
+    """
+
+    def __init__(self):
+        self._is_loading = False
+
+    @property
+    def is_loading(self) -> bool:
+        return self._is_loading
+
+    def check_health(self) -> bool:
+        return True
+
+    def fetch_question_async(
+        self,
+        category: str = "dasar",
+        question_type: str = "pilihan_ganda",
+        on_success: Optional[Callable[[Question], None]] = None,
+        on_error: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        if on_success:
+            q = Question(
+                question_text="[Mock AI] Apa output dari print(type([]))?",
+                options=["<class 'list'>", "<class 'dict'>", "<class 'tuple'>", "<class 'set'>"],
+                correct_answer=0,
+                category=category,
+                question_type=QuestionType.PILIHAN_GANDA,
+            )
+            on_success(q)
+
 
 
 class MockAIService(BaseAIService):
