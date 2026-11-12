@@ -110,6 +110,7 @@ class Professor(NPC):
     """
     Dosen Informatika yang sedang berjalan di lorong.
     Memberikan kuis kategori 'lanjutan' (Ngoding, Code Tracing, Polymorphism Overriding, Database).
+    Dilengkapi animasi gesture sprite 8 frame.
     """
 
     def __init__(self, lane: int, y: float, speed: float = 180.0):
@@ -121,6 +122,20 @@ class Professor(NPC):
             role="Dosen Penguji",
             color=(255, 170, 60),  # Amber / Gold
         )
+        self._width: int = 54
+        self._height: int = 68
+        self._frame_index: int = 0
+        self._animation_timer: float = 0.0
+        self._animation_speed: float = 5.0  # frames per second
+
+    @property
+    def frame_index(self) -> int:
+        return self._frame_index
+
+    def update(self, dt: float) -> None:
+        super().update(dt)
+        self._animation_timer += dt * self._animation_speed
+        self._frame_index = int(self._animation_timer) % 8
 
     def interact(self, quiz_manager):
         """

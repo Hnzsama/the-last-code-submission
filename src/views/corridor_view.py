@@ -3,6 +3,7 @@ CorridorView renders the 2D Forward Perspective campus corridor,
 including 3 running lanes, converging walls, player, NPCs, and powerups.
 """
 
+from pathlib import Path
 import math
 import pygame
 from ..models.player import Player
@@ -12,7 +13,7 @@ from ..models.powerup import PowerUp, SpeedBoost, SlowDown
 
 class CorridorView:
     """
-    Renders 2D Forward Perspective corridor runner.
+    Renders 2D Forward Perspective corridor runner with animated Dosen sprite.
     """
 
     def __init__(self, screen: pygame.Surface):
@@ -25,6 +26,19 @@ class CorridorView:
         # 3 Lanes: 0 (Left), 1 (Center), 2 (Right)
         self._horizon_y = 140
         self._bottom_y = 660
+
+        # Load Dosen gesture sprite frames
+        self._dosen_frames = []
+        dosen_dir = Path(__file__).resolve().parent.parent.parent / "assets" / "sprites" / "dosen"
+        if dosen_dir.exists():
+            for i in range(8):
+                f_path = dosen_dir / f"frame_{i}.png"
+                if f_path.exists():
+                    try:
+                        surf = pygame.image.load(str(f_path)).convert_alpha()
+                        self._dosen_frames.append(surf)
+                    except Exception:
+                        pass
 
     def get_lane_x(self, lane: int, y: float) -> float:
         """
@@ -167,24 +181,42 @@ class CorridorView:
         nx = self.get_lane_x(npc.lane, npc.y)
         ny = npc.y
 
-        # Scale with perspective
+        # Perspective scale factor (0.4 near horizon, 1.0 near bottom)
         t = max(0.4, min(1.0, (ny - self._horizon_y) / (self._bottom_y - self._horizon_y)))
-        w = int(npc.width * t)
-        h = int(npc.height * t)
 
-        # Shadow
-        shadow_rect = pygame.Rect(int(nx - w / 2), int(ny + h - 4), w, int(10 * t))
-        pygame.draw.ellipse(self._screen, (12, 14, 22), shadow_rect)
+        if isinstance(npc, Professor) and self._dosen_frames:
+            # --- Render Professor using gesture sprite frames ---
+            frame_idx = npc.frame_index % len(self._dosen_frames)
+            sprite = self._dosen_frames[frame_idx]
+            scaled_w = max(1, int(sprite.get_width() * t))
+            scaled_h = max(1, int(sprite.get_height() * t))
+            scaled = pygame.transform.scale(sprite, (scaled_w, scaled_h))
 
-        # Body
-        body_rect = pygame.Rect(int(nx - w / 2), int(ny), w, h)
-        pygame.draw.rect(self._screen, npc.color, body_rect, border_radius=6)
-        pygame.draw.rect(self._screen, (240, 240, 255), body_rect, width=2, border_radius=6)
+            blit_x = int(nx - scaled_w / 2)
+            blit_y = int(ny - scaled_h + 10)
+
+            # Ellipse shadow under sprite feet
+            shadow_rect = pygame.Rect(int(nx - scaled_w / 2), int(ny + 6), scaled_w, int(10 * t))
+            pygame.draw.ellipse(self._screen, (12, 14, 22), shadow_rect)
+
+            self._screen.blit(scaled, (blit_x, blit_y))
+        else:
+            # --- Fallback rectangle for Student (or if sprites missing) ---
+            w = int(npc.width * t)
+            h = int(npc.height * t)
+
+            shadow_rect = pygame.Rect(int(nx - w / 2), int(ny + h - 4), w, int(10 * t))
+            pygame.draw.ellipse(self._screen, (12, 14, 22), shadow_rect)
+
+            body_rect = pygame.Rect(int(nx - w / 2), int(ny), w, h)
+            pygame.draw.rect(self._screen, npc.color, body_rect, border_radius=6)
+            pygame.draw.rect(self._screen, (240, 240, 255), body_rect, width=2, border_radius=6)
 
         # Role tag above NPC
         tag_text = "DOSEN" if isinstance(npc, Professor) else "MAHASISWA"
-        tag_surf = self._font_tag.render(tag_text, True, (255, 230, 100) if isinstance(npc, Professor) else (180, 220, 255))
-        self._screen.blit(tag_surf, tag_surf.get_rect(center=(int(nx), int(ny - 12))))
+        tag_color = (255, 230, 100) if isinstance(npc, Professor) else (180, 220, 255)
+        tag_surf = self._font_tag.render(tag_text, True, tag_color)
+        self._screen.blit(tag_surf, tag_surf.get_rect(center=(int(nx), int(ny - 14))))
 
     def draw_powerup(self, powerup: PowerUp) -> None:
         """Renders SpeedBoost or SlowDown item."""
