@@ -1,72 +1,130 @@
 """
-NPC (Non-Player Character) class.
+NPC Hierarchy module.
 Demonstrates:
-- Inheritance from Entity
-- Encapsulation of AI personality and dialogue states
+- Inheritance (Student and Professor inherit from NPC)
+- Polymorphism (interact(quiz_manager) overridden with different quiz categories)
+- Encapsulation (protected fields: _lane, _y, _speed)
 """
 
-import math
-import pygame
-from .entity import Entity
-from ..config import COLOR_NPC
+from abc import ABC, abstractmethod
 
 
-class NPC(Entity):
+class NPC(ABC):
     """
-    Non-Player Character that can converse with the player via AI Service.
+    Abstract Base Class for campus corridor obstacles/characters.
     """
 
-    def __init__(
-        self,
-        x: float,
-        y: float,
-        name: str = "Eldrin",
-        role: str = "Village Elder",
-        personality: str = "Wise, gentle, speaks in mystical proverbs",
-        color: tuple = COLOR_NPC,
-    ):
-        super().__init__(x=x, y=y, width=38, height=38, name=name, color=color)
-        self._role = role
-        self._personality = personality
-        self._default_greeting = f"Greetings traveler! I am {self._name}, the {self._role}."
-        self._current_dialogue = self._default_greeting
-        self._is_conversing = False
-        self._bobbing_timer = 0.0
+    def __init__(self, lane: int, y: float, speed: float = 200.0, name: str = "NPC", role: str = "Campus Member", color: tuple = (200, 200, 200)):
+        self._lane: int = lane        # Protected: lane index 0, 1, 2
+        self._y: float = y            # Protected: vertical position in corridor
+        self._speed: float = speed    # Protected: speed coming towards the player
+        self._name: str = name
+        self._role: str = role
+        self._color: tuple = color
+        self._width: int = 48
+        self._height: int = 56
+        self._is_active: bool = True
+
+    @property
+    def lane(self) -> int:
+        return self._lane
+
+    @property
+    def y(self) -> float:
+        return self._y
+
+    @y.setter
+    def y(self, value: float) -> None:
+        self._y = value
+
+    @property
+    def speed(self) -> float:
+        return self._speed
+
+    @property
+    def name(self) -> str:
+        return self._name
 
     @property
     def role(self) -> str:
         return self._role
 
     @property
-    def personality(self) -> str:
-        return self._personality
+    def color(self) -> tuple:
+        return self._color
 
     @property
-    def current_dialogue(self) -> str:
-        return self._current_dialogue
-
-    @current_dialogue.setter
-    def current_dialogue(self, text: str) -> None:
-        self._current_dialogue = text
+    def width(self) -> int:
+        return self._width
 
     @property
-    def is_conversing(self) -> bool:
-        return self._is_conversing
+    def height(self) -> int:
+        return self._height
 
-    @is_conversing.setter
-    def is_conversing(self, value: bool) -> None:
-        self._is_conversing = bool(value)
+    @property
+    def is_active(self) -> bool:
+        return self._is_active
 
-    def build_system_prompt(self) -> str:
-        """Constructs system prompt for the AI model reflecting this NPC's role & persona."""
-        return (
-            f"You are {self._name}, a {self._role} in an RPG world. "
-            f"Personality: {self._personality}. "
-            f"Respond in character, briefly (maximum 2-3 short sentences), immersively, and friendly."
-        )
+    @is_active.setter
+    def is_active(self, value: bool) -> None:
+        self._is_active = bool(value)
 
     def update(self, dt: float) -> None:
-        """Idle animation / bobbing effect."""
-        self._bobbing_timer += dt * 3.0
-        # Gentle floating offset for visual flavor
-        self._velocity.y = math.sin(self._bobbing_timer) * 4.0
+        """Moves downward in the corridor perspective towards the runner."""
+        self._y += self._speed * dt
+
+    @abstractmethod
+    def interact(self, quiz_manager):
+        """
+        Polymorphic method called upon collision.
+        Triggers corresponding quiz category on the QuizManager.
+        """
+        pass
+
+
+class Student(NPC):
+    """
+    Mahasiswa lain di lorong kampus.
+    Memberikan kuis kategori 'dasar' (Algoritma, Pemrograman Dasar, Teori OOP).
+    """
+
+    def __init__(self, lane: int, y: float, speed: float = 200.0):
+        super().__init__(
+            lane=lane,
+            y=y,
+            speed=speed,
+            name="Teman Sekelas",
+            role="Mahasiswa Informatika",
+            color=(100, 180, 255),  # Light Blue
+        )
+
+    def interact(self, quiz_manager):
+        """
+        Override interact(): memicu kuis kategori dasar.
+        """
+        self._is_active = False
+        return quiz_manager.start_quiz(category="dasar")
+
+
+class Professor(NPC):
+    """
+    Dosen Informatika yang sedang berjalan di lorong.
+    Memberikan kuis kategori 'lanjutan' (Ngoding, Code Tracing, Polymorphism Overriding, Database).
+    """
+
+    def __init__(self, lane: int, y: float, speed: float = 180.0):
+        super().__init__(
+            lane=lane,
+            y=y,
+            speed=speed,
+            name="Prof. Budi",
+            role="Dosen Penguji",
+            color=(255, 170, 60),  # Amber / Gold
+        )
+
+    def interact(self, quiz_manager):
+        """
+        Override interact(): memicu kuis kategori lanjutan (Ngoding / Advanced).
+        """
+        self._is_active = False
+        return quiz_manager.start_quiz(category="lanjutan")

@@ -42,3 +42,4 @@ COLOR_TEXT = (192, 202, 245)
 COLOR_TEXT_MUTED = (120, 126, 160)
 COLOR_ALERT = (247, 118, 142)        # Red / warning
 COLOR_SUCCESS = (115, 218, 202)      # Teal / success
+

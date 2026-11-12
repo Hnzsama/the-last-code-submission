@@ -1,47 +1,99 @@
 """
-Player class representing the user-controlled character.
+Player class representing the Informatics student running through the campus corridor.
 Demonstrates:
-- Inheritance from Entity
-- Polymorphic update implementation
+- Encapsulation:
+  - Private attribute `__score` accessed solely via `get_score()` and modified via `add_score()`
+  - Protected attributes `_lane` and `_speed` with `set_speed()`
 """
 
 import pygame
-from .entity import Entity
-from ..config import COLOR_PLAYER
 
 
-class Player(Entity):
+class Player:
     """
-    Concrete Player Entity controlled by user inputs.
+    Player (Mahasiswa Informatika) running to submit homework before deadline.
     """
 
-    def __init__(self, x: float, y: float, name: str = "Hero"):
-        super().__init__(x=x, y=y, width=36, height=36, name=name, color=COLOR_PLAYER)
-        self._speed = 220.0
-        self._direction = pygame.Vector2(0, 0)
-        self._interaction_radius = 80.0
+    def __init__(self, initial_lane: int = 1, base_speed: float = 300.0):
+        # Encapsulation details:
+        self.__score: int = 0               # Private (-int __score)
+        self._lane: int = initial_lane      # Protected (#int _lane): 0=Left, 1=Center, 2=Right
+        self._speed: float = base_speed     # Protected (#float _speed)
+        self._base_speed: float = base_speed
+
+        # Speed modifier (SpeedBoost / SlowDown)
+        self._speed_modifier: float = 0.0
+        self._modifier_timer: float = 0.0
+        self._is_buff: bool = False
+
+        # Visual dimensions & position
+        self._width: int = 48
+        self._height: int = 56
+        self._y: float = 580.0  # Stationed near the bottom of corridor screen
+
+    # --- Encapsulated Public Methods from UML ---
+    def get_score(self) -> int:
+        """Public getter for private __score."""
+        return self.__score
+
+    def add_score(self, amount: int) -> None:
+        """Public method to safely add points to __score."""
+        if amount > 0:
+            self.__score += amount
+
+    def set_speed(self, speed: float) -> None:
+        """Public setter for protected _speed."""
+        self._speed = max(100.0, float(speed))
 
     @property
-    def direction(self) -> pygame.Vector2:
-        return self._direction
+    def lane(self) -> int:
+        return self._lane
 
     @property
-    def interaction_radius(self) -> float:
-        return self._interaction_radius
+    def speed(self) -> float:
+        return max(100.0, self._speed + self._speed_modifier)
 
-    def set_move_direction(self, x: float, y: float) -> None:
-        """Sets the movement vector normalized to prevent faster diagonal moving."""
-        direction = pygame.Vector2(x, y)
-        if direction.length_squared() > 0:
-            direction = direction.normalize()
-        self._direction = direction
+    @property
+    def y(self) -> float:
+        return self._y
+
+    @property
+    def width(self) -> int:
+        return self._width
+
+    @property
+    def height(self) -> int:
+        return self._height
+
+    @property
+    def has_speed_effect(self) -> bool:
+        return self._modifier_timer > 0.0
+
+    @property
+    def is_buff(self) -> bool:
+        return self._is_buff
+
+    # --- Character Movement System ---
+    def move_left(self) -> None:
+        """Move one lane to the left (0 = Leftmost lane)."""
+        if self._lane > 0:
+            self._lane -= 1
+
+    def move_right(self) -> None:
+        """Move one lane to the right (2 = Rightmost lane)."""
+        if self._lane < 2:
+            self._lane += 1
+
+    def activate_speed_modifier(self, delta: float, duration: float, is_buff: bool = True) -> None:
+        """Applies temporary speed modifier from SpeedBoost / SlowDown."""
+        self._speed_modifier = delta
+        self._modifier_timer = duration
+        self._is_buff = is_buff
 
     def update(self, dt: float) -> None:
-        """Updates player position based on velocity and delta time."""
-        self._velocity = self._direction * self._speed
-        self._position += self._velocity * dt
-
-    def clamp_to_bounds(self, min_x: float, min_y: float, max_x: float, max_y: float) -> None:
-        """Keeps player within the world boundary."""
-        self._position.x = max(min_x, min(self._position.x, max_x - self._width))
-        self._position.y = max(min_y, min(self._position.y, max_y - self._height))
+        """Updates internal status effects timer."""
+        if self._modifier_timer > 0:
+            self._modifier_timer -= dt
+            if self._modifier_timer <= 0:
+                self._speed_modifier = 0.0
+                self._modifier_timer = 0.0

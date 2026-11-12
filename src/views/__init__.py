@@ -1,5 +1,5 @@
-from .game_view import GameView
-from .dialogue_view import DialogueView
+from .corridor_view import CorridorView
+from .quiz_view import QuizView
 from .hud_view import HUDView
 
-__all__ = ["GameView", "DialogueView", "HUDView"]
+__all__ = ["CorridorView", "QuizView", "HUDView"]

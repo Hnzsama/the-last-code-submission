@@ -1,161 +1,131 @@
-# 🎮 Realm of PBO - Pygame & AI Service (MVC Architecture)
+# 🏃 Kampus Runner: Deadline Tugas Dosen (2D Forward Perspective Runner)
 
-Proyek game 2D interaktif berbasis **Pygame** yang dirancang dengan arsitektur **Pemrograman Berorientasi Objek (PBO / OOP)** modern dan terstruktur (**MVC + State Pattern + Service Layer**), serta terintegrasi langsung dengan Local LLM (**Ollama** menggunakan model `qwen3:4b`).
-
----
-
-## 🌟 Fitur Utama & Konsep PBO (OOP)
-
-Arsitektur proyek ini dirancang agar bersih, modular, dan mudah dikembangkan:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                       GameEngine                            │
-│  (Manages Pygame Loop, Display, StateMachine & Services)   │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-       ┌───────────────────────┴───────────────────────┐
-       ▼                                               ▼
-┌──────────────┐                               ┌──────────────┐
-│  Controller  │ ◄─────── Input & Events ────  │     User     │
-│ (PlayState,  │                               └──────────────┘
-│  InputCtrl)  │ ────── Updates ──────┐
-└──────┬───────┘                      │
-       │                              ▼
-       │                     ┌─────────────────┐
-       │                     │     Models      │
-       │                     │ (World, Player, │
-       │                     │      NPC)       │
-       │                     └────────┬────────┘
-       │                              │ State Data
-       ▼                              ▼
-┌──────────────┐             ┌─────────────────┐
-│  AIService   │             │      Views      │
-│ (Ollama qwen3│             │ (GameView, HUD, │
-│  Background) │             │  DialogueView)  │
-└──────────────┘             └─────────────────┘
-```
-
-### 1. **Penerapan 4 Pilar PBO / OOP**
-- **Abstraksi (Abstraction)**:
-  - `Entity` (`src/models/entity.py`): Menggunakan `abc.ABC` dan `@abstractmethod` sebagai basis semua objek fisik dalam game.
-  - `BaseAIService` (`src/services/ai_service.py`): Interface standar untuk integrasi model kecerdasan buatan.
-  - `State` (`src/core/state_machine.py`): Kontrak abstract untuk setiap status game (Menu, Playing, dll.).
-- **Enkapsulasi (Encapsulation)**:
-  - Setiap class membungkus data internalnya (`_position`, `_health`, `_speed`, `_is_loading`) dan mengeksposnya secara aman melalui `@property` dan setter dengan validasi.
-- **Pewarisan (Inheritance)**:
-  - `Player` dan `NPC` mewarisi class `Entity`.
-  - `OllamaAIService` dan `MockAIService` mewarisi `BaseAIService`.
-  - `PlayState` dan `MenuState` mewarisi `State`.
-- **Polimorfisme (Polymorphism)**:
-  - Method `update(dt)` dan `render(screen)` dieksekusi secara polimorfik oleh `StateMachine` dan `World` tanpa perlu mengetahui tipe spesifik objek secara rigid.
-
-### 2. **Integrasi AI Non-Blocking (Smooth 60 FPS)**
-- Terhubung ke **Ollama** di `http://localhost:11434` dengan model `qwen3:4b`.
-- Menggunakan worker thread di latar belakang (`threading.Thread`), sehingga pemanggilan LLM **tidak membuat game freeze / lag**.
-- Setiap NPC memiliki kepribadian & *system prompt* tersendiri (misal: *Eldrin the Sage* vs *Lyra the Rogue*).
-- Pemain dapat berdialog dengan NPC menggunakan preset dialog `[1]`, `[2]`, `[3]` ataupun mengetik pertanyaan bebas `[T]`.
+Game edukasi berbasis **2D Forward Perspective Runner** yang dikembangkan menggunakan **Python** dan **Pygame** dengan menerapkan konsep murni **Object-Oriented Programming (OOP / PBO)** serta integrasi **Ollama AI (qwen3:4b)** sebagai generator soal dan evaluator kuis Informatika secara *real-time*.
 
 ---
 
-## 📁 Struktur Direktori
+## 📖 Latar Belakang Cerita Game
+Seorang mahasiswa Informatika sedang berlari kencang melewati koridor kampus menuju **Ruang Dosen** untuk mengumpulkan tugas sebelum batas waktu (*deadline timer*) berakhir. 
+
+Di sepanjang lorong koridor terdapat:
+- **Speed Boost (⚡)**: Meningkatkan kecepatan lari sementara.
+- **Slow Down (🐢)**: Mengurangi kecepatan lari sementara.
+- **Mahasiswa**: Menabrak mahasiswa akan memicu kuis kategori **Dasar** (Algoritma, Teori OOP, Struktur Data).
+- **Dosen (Prof. Budi)**: Menabrak dosen akan memicu kuis kategori **Lanjutan / Literally Ngoding** (Code Tracing, OOP Overriding, SQL, Logika Kode).
+
+Pemain harus menjawab pertanyaan dengan benar agar dapat melanjutkan lari. Jika jawaban salah atau waktu kuis habis, permainan berakhir (*Game Over*). Permainan dimenangkan (*WIN*) jika pemain berhasil mencapai Ruang Dosen (Progress 100%) sebelum deadline berakhir.
+
+---
+
+## 🏛️ Penerapan Konsep PBO (Sesuai Diagram & Spesifikasi)
+
+### 1. **Encapsulation (Enkapsulasi)**
+Mengatur hak akses atribut dan metode menggunakan *private* (`__`), *protected* (`_`), dan *public*:
+- `Player`:
+  - `-int __score` (*private*, dibaca lewat `get_score()`, ditambah via `add_score()`)
+  - `#int _lane` (*protected*, jalur lari 0=Kiri, 1=Tengah, 2=Kanan)
+  - `#float _speed` (*protected*, diubah via `set_speed()`)
+- `Game`:
+  - `-float __remaining_time` (*private*, deadline countdown)
+  - `-float __progress` (*private*, persentase jarak 0 - 100%)
+
+### 2. **Inheritance (Pewarisan)**
+Menerapkan hierarki class parent-child yang rapi:
+- `NPC` (Parent) ➡️ `Student` dan `Professor`
+  - Mewarisi `_lane`, `_y`, `_speed`, `update(dt)`, dan `interact(quiz_manager)`.
+- `PowerUp` (Parent) ➡️ `SpeedBoost` dan `SlowDown`
+  - Mewarisi `_lane`, `_y`, `_speed`, `update(dt)`, dan `apply_effect(player)`.
+
+### 3. **Polymorphism (Polimorfisme)**
+Mengimplementasikan method dengan nama sama namun perilaku berbeda pada class turunan (*Method Overriding*):
+- `interact(quiz_manager)` pada `NPC`:
+  - `Student`: Memulai kuis kategori **Dasar**.
+  - `Professor`: Memulai kuis kategori **Lanjutan**.
+- `apply_effect(player)` pada `PowerUp`:
+  - `SpeedBoost`: Menambah kecepatan pemain (`+180 px/s`).
+  - `SlowDown`: Mengurangi kecepatan pemain (`-140 px/s`).
+
+### 4. **AI Integration (Ollama qwen3:4b)**
+- Terhubung ke `http://localhost:11434/api/chat` dengan model `qwen3:4b`.
+- Menggunakan parameter performa tinggi ultra-cepat:
+  ```json
+  {
+    "model": "qwen3:4b",
+    "think": false,
+    "stream": false,
+    "format": "json"
+  }
+  ```
+- Mendukung 3 jenis soal Informatika:
+  1. **Pilihan Ganda**: Soal konsep dengan 4 pilihan.
+  2. **Pemahaman**: Pertanyaan konseptual analisis logika.
+  3. **Literally Ngoding**: Potongan kode Python langsung pada kotak terminal syntax untuk ditebak output atau dilengkapi.
+- **Background Pre-fetching**: Soal di-*prefetch* secara asinkron di latar belakang saat pemain sedang berlari, sehingga saat menabrak NPC, soal muncul secara **0-ms INSTAN** tanpa jeda loading!
+- **Offline Fallback**: Menyediakan bank soal bawaan jika server Ollama offline.
+
+---
+
+## 📁 Struktur File & Arsitektur Direktori
 
 ```
 pbo_game/
-├── .env                  # Konfigurasi lokal (URL Ollama, model, resolusi, FPS)
+├── .env                  # Konfigurasi lokal (URL Ollama, Model, Window Size, FPS)
 ├── .env.example          # Template konfigurasi environment
-├── .gitignore            # File & folder yang diabaikan Git
-├── requirements.txt      # Dependensi Python (pygame, requests, python-dotenv)
-├── README.md             # Dokumentasi proyek
-├── main.py               # Entry point game
+├── .gitignore            # File & cache yang diabaikan Git
+├── requirements.txt      # pygame>=2.6.0, requests>=2.31.0, python-dotenv>=1.0.0
+├── README.md             # Dokumentasi lengkap proyek
+├── main.py               # Entry point permainan
 └── src/
-    ├── config.py         # Pengaturan global & warna tema
-    ├── core/             # Loop utama & State Machine
-    │   ├── engine.py     # GameEngine (Orchestrator aplikasi)
-    │   └── state_machine.py # State & StateMachine (State Pattern)
-    ├── models/           # Logika Bisnis & Data (OOP Entity)
-    │   ├── entity.py     # Abstract Base Entity
-    │   ├── player.py     # Player character
-    │   ├── npc.py        # NPC dengan AI Persona
-    │   └── world.py      # GameWorld & kumpulan Entity
-    ├── views/            # Komponen Tampilan (Rendering)
-    │   ├── game_view.py  # Render grid & sprite entitas
-    │   ├── hud_view.py   # Render bar status, HP, FPS, status AI
-    │   └── dialogue_view.py # Render kotak dialog interaktif
-    ├── controllers/      # Penanganan Input & Logika State
-    │   ├── input_controller.py # Menerjemahkan input keyboard
-    │   └── states/
-    │       ├── menu_state.py   # Tampilan Menu Utama
-    │       └── play_state.py   # State Gameplay aktif
-    └── services/         # Integrasi Eksternal
-        └── ai_service.py # OllamaAIService & BaseAIService (Threaded)
+    ├── config.py         # Pengaturan global & konstanta tema
+    ├── core/
+    │   ├── game.py       # Class Game (Orchestrator utama sesuai UML Diagram)
+    │   └── game_state.py # Enum GameState (MENU, PLAYING, QUIZ, PAUSE, HOW_TO_PLAY, WIN, GAME_OVER)
+    ├── models/
+    │   ├── player.py     # Class Player (Mahasiswa)
+    │   ├── npc.py        # Class NPC, Student, Professor (Hierarki NPC)
+    │   ├── powerup.py    # Class PowerUp, SpeedBoost, SlowDown (Hierarki PowerUp)
+    │   └── quiz.py       # Class Question & QuizManager
+    ├── views/
+    │   ├── corridor_view.py # Render lorong perspektif 3 jalur & pintu ruang dosen
+    │   ├── quiz_view.py     # Render modal kuis interaktif & terminal kode
+    │   └── hud_view.py      # Render status deadline, skor, progress bar, speed buff
+    └── services/
+        └── ai_service.py    # Integrasi Ollama (qwen3:4b) via /api/chat format JSON
 ```
 
 ---
 
-## 🚀 Panduan Memulai
+## 🚀 Panduan Instalasi & Menjalankan
 
-### 1. Prasyarat
-- Python 3.10+ (Direkomendasikan Python 3.12)
-- [Ollama](https://ollama.com/) (Opsional tapi direkomendasikan untuk fitur AI interaktif)
-
-### 2. Setup Virtual Environment & Dependensi
-
-Menggunakan `uv` (sangat cepat):
+### 1. Aktivasi Environment
 ```bash
-uv venv --python 3.12 .venv
 source .venv/bin/activate
-uv pip install -r requirements.txt
-```
-
-Atau menggunakan standar `venv`:
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
+# atau jika install ulang dependensi:
 pip install -r requirements.txt
 ```
 
-### 3. Konfigurasi Environment (`.env`)
-Salin file `.env.example` ke `.env`:
+### 2. Jalankan Ollama (Model `qwen3:4b`)
+Di terminal terpisah:
 ```bash
-cp .env.example .env
-```
-Isi konfigurasi default:
-```ini
-GAME_TITLE=Realm of PBO - Pygame & AI
-SCREEN_WIDTH=1024
-SCREEN_HEIGHT=720
-FPS=60
-
-# AI Configuration (Ollama)
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=qwen3:4b
-AI_TIMEOUT_SECONDS=15
-AI_ENABLED=true
-```
-
-### 4. Menjalankan Ollama AI (Lokal)
-Pastikan server Ollama sudah aktif dan model `qwen3:4b` telah diunduh:
-```bash
-# Menjalankan model di terminal terpisah
 ollama run qwen3:4b
 ```
-*(Catatan: Jika Ollama belum dijalankan, game tetap dapat berjalan secara normal dan akan menampilkan indikator offline tanpa merusak jalannya permainan).*
 
-### 5. Menjalankan Game
+### 3. Mulai Game
 ```bash
 python main.py
 ```
 
 ---
 
-## 🎮 Kontrol Game
+## 🎮 Kontrol Permainan
 
 | Tombol | Fungsi |
 |---|---|
-| **W, A, S, D** / **Panah** | Menggerakkan Karakter (Hero) |
-| **E** | Membuka Dialog saat berada dekat NPC / Menutup Dialog |
-| **1, 2, 3** | Memilih pertanyaan preset ke NPC (Menembak prompt ke Ollama) |
-| **T** | Mode Mengetik Pertanyaan Bebas ke AI |
-| **ENTER** | Mengirimkan pertanyaan yang diketik ke AI |
-| **ESC** | Menutup kotak dialog / Keluar dari game |
+| **A** atau **◀ Panah Kiri** | Pindah ke jalur kiri |
+| **D** atau **▶ Panah Kanan** | Pindah ke jalur kanan |
+| **1, 2, 3, 4** | Memilih jawaban kuis saat menghadapi NPC |
+| **P** | Pause / Lanjutkan permainan |
+| **H** | Membuka panduan "How to Play" (di Menu) |
+| **SPACE / ENTER** | Memulai permainan dari Menu |
+| **R** | Main lagi (setelah Game Over atau Menang) |
+| **ESC** | Keluar permainan |
