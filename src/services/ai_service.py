@@ -153,51 +153,101 @@ class OllamaAIService(BaseAIService):
         thread.start()
 
     def _build_prompt(self, category: str, q_type: str) -> str:
-        """Crafts a compact prompt instructing Qwen to output clean JSON."""
+        """Crafts a few-shot prompt with strict rules so Qwen never produces dummy letters."""
         topics = [
-            "Pemrograman Python",
-            "Prinsip OOP (Inheritance, Polymorphism, Encapsulation)",
-            "Basis Data SQL dan Query",
-            "Struktur Data (Stack, Queue, List, Tree)",
-            "Algoritma dan Kompleksitas Waktu",
+            "Pemrograman Python dan Logika Sintaks",
+            "Prinsip OOP (Encapsulation, Inheritance, Polymorphism, Abstraction)",
+            "Basis Data Relasional dan Query SQL",
+            "Struktur Data (Stack, Queue, List, Tree, Dictionary)",
+            "Algoritma Pencarian dan Kompleksitas Waktu (Big-O)",
         ]
         topic = random.choice(topics)
 
         if q_type == "ngoding":
-            instruction = (
-                f"Buat 1 soal kuis Informatika tipe NGODING (tebak output / kode Python) tentang {topic}. "
-                "Tingkat: lanjutan. Berikan potongan kode Python singkat di field 'code'. "
-                "Berikan 4 opsi jawaban BERUPA NILAI/HASIL OUTPUT (JANGAN HANYA HURUF A/B/C/D) di 'options', dan 'correct_index' (0, 1, 2, atau 3). "
-                "Jawab HANYA JSON persis format ini: "
-                "{\"question\": \"...\", \"code\": \"...\", \"options\": [\"pilihan 1\",\"pilihan 2\",\"pilihan 3\",\"pilihan 4\"], \"correct_index\": 0}"
+            return (
+                f"Kamu adalah dosen penguji Informatika. Buat 1 soal kuis tipe LITERALLY NGODING tentang {topic}.\n"
+                "ATURAN WAJIB:\n"
+                "1. Field 'code': Wajib cantumkan 2-5 baris kode Python yang valid.\n"
+                "2. Field 'question': Tanyakan output kode atau nilai variabel, misal: 'Berapa output yang dicetak oleh potongan kode Python berikut?'.\n"
+                "3. Field 'options': Wajib berupa array 4 NILAI NYATA/ANGKA HASIL OUTPUT (DILARANG KERAS menulis huruf 'A','B','C','D').\n"
+                "4. Field 'correct_index': Indeks jawaban benar (0, 1, 2, atau 3).\n"
+                "Jawab HANYA JSON persis format ini:\n"
+                "{\n"
+                "  \"question\": \"Berapa output yang dicetak oleh kode Python berikut?\",\n"
+                "  \"code\": \"x = [1, 2, 3]\\nx.append(4)\\nprint(len(x))\",\n"
+                "  \"options\": [\"3\", \"4\", \"5\", \"Error\"],\n"
+                "  \"correct_index\": 1\n"
+                "}"
             )
         elif q_type == "pemahaman":
-            instruction = (
-                f"Buat 1 soal kuis Informatika tipe PEMAHAMAN KONSEP tentang {topic} untuk mahasiswa Informatika. "
-                "Berikan 4 opsi jawaban deskriptif yang jelas (JANGAN HANYA HURUF A/B/C/D) di 'options' dan 'correct_index' (0, 1, 2, atau 3). Field 'code' kosongkan saja. "
-                "Jawab HANYA JSON persis format ini: "
-                "{\"question\": \"...\", \"code\": \"\", \"options\": [\"pilihan 1\",\"pilihan 2\",\"pilihan 3\",\"pilihan 4\"], \"correct_index\": 0}"
+            return (
+                f"Kamu adalah dosen Informatika. Buat 1 soal kuis tipe PEMAHAMAN KONSEP tentang {topic}.\n"
+                "ATURAN WAJIB:\n"
+                "1. Field 'question': Pertanyaan konseptual analisis logika yang jelas. JANGAN sebut 'kode berikut'.\n"
+                "2. Field 'code': Kosongkan string (\"\").\n"
+                "3. Field 'options': Wajib berupa array 4 penjelasan/opsi deskriptif yang bermakna (DILARANG KERAS menulis huruf 'A','B','C','D').\n"
+                "4. Field 'correct_index': Indeks jawaban benar (0, 1, 2, atau 3).\n"
+                "Jawab HANYA JSON persis format ini:\n"
+                "{\n"
+                "  \"question\": \"Apa keuntungan utama dari penerapan prinsip Encapsulation dalam OOP?\",\n"
+                "  \"code\": \"\",\n"
+                "  \"options\": [\"Melindungi integritas data internal dari manipulasi luar secara bebas\", \"Membuat program berjalan lebih cepat tanpa kompilasi\", \"Menghapus seluruh variabel global otomatis\", \"Menggabungkan semua class menjadi satu file\"],\n"
+                "  \"correct_index\": 0\n"
+                "}"
             )
         else:  # pilihan_ganda
-            instruction = (
-                f"Buat 1 soal kuis pilihan ganda dasar tentang {topic} untuk mahasiswa Informatika. "
-                "Berikan 4 opsi jawaban deskriptif yang jelas (JANGAN HANYA HURUF A/B/C/D) di 'options' dan 'correct_index' (0, 1, 2, atau 3). Field 'code' kosongkan saja. "
-                "Jawab HANYA JSON persis format ini: "
-                "{\"question\": \"...\", \"code\": \"\", \"options\": [\"pilihan 1\",\"pilihan 2\",\"pilihan 3\",\"pilihan 4\"], \"correct_index\": 0}"
+            return (
+                f"Kamu adalah dosen Informatika. Buat 1 soal kuis pilihan ganda dasar tentang {topic}.\n"
+                "ATURAN WAJIB:\n"
+                "1. Field 'question': Pertanyaan teori Informatika dasar yang lengkap. JANGAN sebut 'kode berikut'.\n"
+                "2. Field 'code': Kosongkan string (\"\").\n"
+                "3. Field 'options': Wajib berupa array 4 istilah/pilihan jawaban yang bermakna (DILARANG KERAS menulis huruf 'A','B','C','D').\n"
+                "4. Field 'correct_index': Indeks jawaban benar (0, 1, 2, atau 3).\n"
+                "Jawab HANYA JSON persis format ini:\n"
+                "{\n"
+                "  \"question\": \"Struktur data yang menerapkan prinsip Last-In First-Out (LIFO) adalah?\",\n"
+                "  \"code\": \"\",\n"
+                "  \"options\": [\"Queue\", \"Stack\", \"Array\", \"Linked List\"],\n"
+                "  \"correct_index\": 1\n"
+                "}"
             )
 
-        return instruction
-
     def _parse_json_to_question(self, data: Dict[str, Any], category: str, q_type: str) -> Optional[Question]:
-        """Validates and converts parsed JSON response into a Question model."""
+        """Validates and converts parsed JSON response into a Question model with strict quality checks."""
         try:
             q_text = data.get("question", "").strip()
-            options = data.get("options", [])
+            raw_options = data.get("options", [])
             correct_index = int(data.get("correct_index", 0))
             code = data.get("code", "").strip()
             explanation = data.get("explanation", "").strip()
 
-            if not q_text or len(options) < 2:
+            # Clean markdown formatting from code if present
+            if code.startswith("```"):
+                lines = code.split("\n")
+                if lines[0].startswith("```"):
+                    lines = lines[1:]
+                if lines and lines[-1].startswith("```"):
+                    lines = lines[:-1]
+                code = "\n".join(lines).strip()
+
+            if not q_text or len(raw_options) < 4:
+                return None
+
+            options = [str(opt).strip() for opt in raw_options[:4]]
+
+            # Strict Guard 1: Reject dummy options (e.g. ['A', 'B', 'C', 'D'], single characters)
+            dummy_tokens = {"a", "b", "c", "d", "option a", "option b", "pilihan a", "pilihan b"}
+            for opt in options:
+                clean_opt = opt.lower().strip()
+                if clean_opt in dummy_tokens or len(clean_opt) == 1:
+                    # Single digit numbers (e.g. '0', '1', '2', '5') are allowed ONLY for ngoding
+                    if clean_opt.isdigit() and code:
+                        continue
+                    return None  # REJECT dummy options!
+
+            # Strict Guard 2: Reject questions referencing code when code is missing
+            code_keywords = ["kode berikut", "output dari", "program berikut", "fungsi berikut", "snippet berikut"]
+            if any(kw in q_text.lower() for kw in code_keywords) and not code:
                 return None
 
             # Safe clamp
