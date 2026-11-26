@@ -92,9 +92,3 @@ class HUDView:
         # FPS counter
         fps_surf = self._font_hint.render(f"FPS: {int(fps)}", True, (130, 140, 170))
         self._screen.blit(fps_surf, (ai_x, 42))
-
-        # 6. Bottom Controls Helper Bar
-        bot_bar_y = self._screen.get_height() - 26
-        helper_text = "Kontrol: [A / ◀] Pindah Kiri   |   [D / ▶] Pindah Kanan   |   [P] Pause"
-        help_surf = self._font_hint.render(helper_text, True, (140, 150, 180))
-        self._screen.blit(help_surf, help_surf.get_rect(center=(screen_w // 2, bot_bar_y)))

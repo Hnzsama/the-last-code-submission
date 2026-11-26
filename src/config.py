@@ -15,7 +15,7 @@ if ENV_FILE.exists():
     load_dotenv(ENV_FILE)
 
 # Display Settings
-WINDOW_TITLE = os.getenv("GAME_TITLE", "Realm of PBO - Pygame & AI")
+WINDOW_TITLE = os.getenv("GAME_TITLE", "The Last Code Submissions")
 SCREEN_WIDTH = int(os.getenv("SCREEN_WIDTH", 1024))
 SCREEN_HEIGHT = int(os.getenv("SCREEN_HEIGHT", 720))
 FPS = int(os.getenv("FPS", 60))

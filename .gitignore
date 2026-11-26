@@ -47,6 +47,7 @@ venv.bak/
 
 # Pygame assets cache / logs
 *.log
+save_data.json
 
 # Ignore raw source images at project root, but allow assets/
 *.jpg
