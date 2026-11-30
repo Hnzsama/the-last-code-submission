@@ -152,6 +152,7 @@ class Game:
         self.__progress = 0.0
         self._spawn_timer = 0.0
         self._game_over_reason = ""
+        self._corridor_view.reset_player_anim()
         self.quiz_manager.DEFAULT_QUIZ_DURATION = float(self._quiz_duration_options[self._quiz_duration_idx])
         self.state = GameState.PLAYING
 
@@ -473,11 +474,12 @@ class Game:
                 self.state = GameState.WIN
                 return
 
-            # 3. Spawn Obstacles (NPCs and PowerUps)
+            # 3. Spawn Obstacles (NPCs and PowerUps) until final approach
             self._spawn_timer += dt
             if self._spawn_timer >= 1.6:
                 self._spawn_timer = 0.0
-                self._spawn_corridor_item()
+                if self.__progress < 88.0:
+                    self._spawn_corridor_item()
 
             # 4. Update NPCs & PowerUps
             for npc in self._npcs:
@@ -566,7 +568,7 @@ class Game:
                 self._corridor_view.draw_npc(npc)
 
             # Draw Player
-            self._corridor_view.draw_player(self._player)
+            self._corridor_view.draw_player(self._player, self.__progress)
 
             # Draw HUD
             self._hud_view.draw_hud(
