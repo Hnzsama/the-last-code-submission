@@ -10,6 +10,7 @@ Displays:
 
 import pygame
 from ..models.player import Player
+from ..palette import Palette
 
 
 class HUDView:
@@ -19,9 +20,22 @@ class HUDView:
 
     def __init__(self, screen: pygame.Surface):
         self._screen = screen
-        self._font_title = pygame.font.SysFont("sans-serif", 15, bold=True)
-        self._font_stats = pygame.font.SysFont("sans-serif", 14)
-        self._font_hint = pygame.font.SysFont("sans-serif", 12)
+        self._font_title = pygame.font.SysFont("segoeui,tahoma,arial", 15, bold=True)
+        self._font_stats = pygame.font.SysFont("segoeui,tahoma,arial", 14)
+        self._font_hint = pygame.font.SysFont("segoeui,tahoma,arial", 12)
+        self._font_bonus = pygame.font.SysFont("segoeui,tahoma,arial", 18, bold=True)
+        self._bonus_timer: float = 0.0
+        self._bonus_duration: float = 1.4
+        self._bonus_amount: float = 0.0
+
+    def trigger_deadline_bonus(self, seconds: float) -> None:
+        """Starts the floating +Xs deadline bonus animation."""
+        self._bonus_amount = seconds
+        self._bonus_timer = self._bonus_duration
+
+    def update(self, dt: float) -> None:
+        if self._bonus_timer > 0.0:
+            self._bonus_timer = max(0.0, self._bonus_timer - dt)
 
     def draw_hud(
         self,
@@ -41,11 +55,25 @@ class HUDView:
         self._screen.blit(top_bar, (0, 0))
         pygame.draw.line(self._screen, (50, 60, 90), (0, 72), (screen_w, 72), 2)
 
-        # 1. Deadline Countdown Timer
+        # 1. Deadline Countdown Timer (+ glow pulse when bonus active)
         time_color = (100, 240, 140) if remaining_time > 20 else ((255, 200, 50) if remaining_time > 10 else (255, 80, 80))
-        timer_text = f"⏳ DEADLINE: {remaining_time:.1f}s"
+        timer_text = f"DEADLINE: {remaining_time:.1f}s"
+        if self._bonus_timer > 0.0:
+            pulse_a = int(140 * min(1.0, self._bonus_timer / 0.6))
+            glow = pygame.Surface((188, 28), pygame.SRCALPHA)
+            pygame.draw.rect(glow, (*Palette.WIN_ACCENT, pulse_a), (0, 0, 188, 28), border_radius=6)
+            self._screen.blit(glow, (14, 8))
+            time_color = Palette.WIN_TEXT
         timer_surf = self._font_title.render(timer_text, True, time_color)
         self._screen.blit(timer_surf, (20, 12))
+
+        if self._bonus_timer > 0.0:
+            prog = 1.0 - (self._bonus_timer / self._bonus_duration)
+            fade = int(255 * min(1.0, self._bonus_timer / 0.45))
+            float_y = int(42 - prog * 28)
+            bonus_surf = self._font_bonus.render(f"+{self._bonus_amount:.0f}s!", True, Palette.WIN_TEXT)
+            bonus_surf.set_alpha(fade)
+            self._screen.blit(bonus_surf, (196, float_y))
 
         # 2. Player Score
         score_text = f"⭐ SKOR: {player.get_score()}"

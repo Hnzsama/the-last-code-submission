@@ -66,3 +66,9 @@ class Palette:
     SUBTITLE_TOP: RGB = CREAM_GOLD
     SUBTITLE_BOTTOM: RGB = WARM_GOLD
     TITLE_SHADOW: RGB = (36, 62, 74)
+
+    # --- End-Scene Status Accents ---
+    WIN_ACCENT: RGB = (58, 168, 114)      # Muted emerald matching teal palette
+    WIN_TEXT: RGB = (162, 236, 194)       # Soft mint-green text
+    LOSE_ACCENT: RGB = (190, 68, 78)      # Muted crimson matching slate palette
+    LOSE_TEXT: RGB = (244, 182, 186)      # Soft rose-white text

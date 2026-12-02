@@ -41,6 +41,9 @@ class SaveManager:
                 "deadline_seconds": 60,
                 "quiz_duration": 15,
                 "ai_enabled": True,
+                "fullscreen": False,
+                "resolution": [1024, 720],
+                "volume": 80,
             },
             "levels": {
                 str(lvl): {
@@ -84,6 +87,11 @@ class SaveManager:
                 defaults["settings"]["deadline_seconds"] = int(s.get("deadline_seconds", 60))
                 defaults["settings"]["quiz_duration"] = int(s.get("quiz_duration", 15))
                 defaults["settings"]["ai_enabled"] = bool(s.get("ai_enabled", True))
+                defaults["settings"]["fullscreen"] = bool(s.get("fullscreen", False))
+                res = s.get("resolution", [1024, 720])
+                if isinstance(res, list) and len(res) == 2:
+                    defaults["settings"]["resolution"] = [int(res[0]), int(res[1])]
+                defaults["settings"]["volume"] = max(0, min(100, int(s.get("volume", 80))))
 
             if isinstance(raw.get("levels"), dict):
                 for lvl_key, lvl_defaults in defaults["levels"].items():
@@ -174,10 +182,21 @@ class SaveManager:
             self._data["unlocked_level"] = lvl + 1
         self.save()
 
-    def update_settings(self, deadline_seconds: int, quiz_duration: int, ai_enabled: bool) -> None:
+    def update_settings(
+        self,
+        deadline_seconds: int,
+        quiz_duration: int,
+        ai_enabled: bool,
+        fullscreen: bool = False,
+        resolution: list[int] | None = None,
+        volume: int = 80,
+    ) -> None:
         self._data["settings"] = {
             "deadline_seconds": int(deadline_seconds),
             "quiz_duration": int(quiz_duration),
             "ai_enabled": bool(ai_enabled),
+            "fullscreen": bool(fullscreen),
+            "resolution": list(resolution) if resolution else [1024, 720],
+            "volume": max(0, min(100, int(volume))),
         }
         self.save()

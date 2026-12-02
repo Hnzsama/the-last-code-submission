@@ -29,7 +29,7 @@ class Player:
         # Visual dimensions & position
         self._width: int = 48
         self._height: int = 56
-        self._y: float = 580.0  # Stationed near the bottom of corridor screen
+        self._y: float = 650.0  # Grounded at foreground floor, synced with 1/z projection
 
     # --- Encapsulated Public Methods from UML ---
     def get_score(self) -> int:

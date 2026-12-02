@@ -3,6 +3,7 @@ CorridorView renders the 2D Forward Perspective campus corridor,
 including 3 running lanes, converging walls, player, NPCs, and powerups.
 """
 
+import math
 from pathlib import Path
 from typing import Dict, List, Tuple
 import pygame
@@ -21,8 +22,9 @@ class CorridorView:
 
     def __init__(self, screen: pygame.Surface):
         self._screen = screen
-        self._font_title = pygame.font.SysFont("sans-serif", 18, bold=True)
-        self._font_tag = pygame.font.SysFont("sans-serif", 13, bold=True)
+        self._font_title = pygame.font.SysFont("segoeui,tahoma,arial", 18, bold=True)
+        self._font_tag = pygame.font.SysFont("segoeui,tahoma,arial", 13, bold=True)
+        self._scroll_dist = 0.0
         self._floor_offset = 0.0
 
         # Logical corridor Y range (matches Game spawn & Player._y=580)
@@ -31,27 +33,37 @@ class CorridorView:
 
         assets_dir = Path(__file__).resolve().parent.parent.parent / "assets"
 
-        # Load floor texture (256x512)
+        # Load floor texture (256x512) + mipmaps for flicker-free perspective sampling
         self._floor_tex = None
+        self._floor_mips: List[pygame.Surface] = []
         floor_path = assets_dir / "floor.png"
         if floor_path.exists():
             try:
                 self._floor_tex = pygame.image.load(str(floor_path)).convert()
+                self._floor_mips = self._build_mipmaps(self._floor_tex)
             except Exception:
                 self._floor_tex = None
 
-        # Load wall texture (512x256) + mirrored copy for right wall
+        # Load wall texture (512x256) + mirrored copy + mipmaps
         self._wall_tex_left = None
         self._wall_tex_right = None
+        self._wall_left_mips: List[pygame.Surface] = []
+        self._wall_right_mips: List[pygame.Surface] = []
         wall_path = assets_dir / "wall.png"
         if wall_path.exists():
             try:
                 wall_surf = pygame.image.load(str(wall_path)).convert()
                 self._wall_tex_left = wall_surf
                 self._wall_tex_right = pygame.transform.flip(wall_surf, True, False)
+                self._wall_left_mips = self._build_mipmaps(self._wall_tex_left)
+                self._wall_right_mips = self._build_mipmaps(self._wall_tex_right)
             except Exception:
                 self._wall_tex_left = None
                 self._wall_tex_right = None
+
+        # Cached 3D depth-fog & vignette overlay per screen size
+        self._depth_overlay: pygame.Surface | None = None
+        self._depth_overlay_size: Tuple[int, int] = (0, 0)
 
         # Load finish door textures (finish1 = closed, finish2 = open)
         self._finish_closed = None
@@ -63,6 +75,16 @@ class CorridorView:
                 self._finish_closed = pygame.image.load(str(f1_path)).convert()
             except Exception:
                 pass
+
+        # Load powerup chevron icons
+        self._powerup_icons: Dict[str, pygame.Surface] = {}
+        for key, fname in (("speed_up", "speed_up.png"), ("slow_down", "slow_down.png")):
+            p = assets_dir / "powerups" / fname
+            if p.exists():
+                try:
+                    self._powerup_icons[key] = pygame.image.load(str(p)).convert_alpha()
+                except Exception:
+                    pass
         if f2_path.exists():
             try:
                 self._finish_open = pygame.image.load(str(f2_path)).convert()
@@ -158,10 +180,16 @@ class CorridorView:
         return screen_w, screen_h, center_x, horizon_y, bottom_y, w_horizon, w_bottom
 
     def _logical_to_screen_y(self, logical_y: float) -> float:
-        """Maps logical Y (140..660) to responsive screen Y (horizon_y..bottom_y)."""
-        _, _, _, horizon_y, bottom_y, _, _ = self._get_geometry()
-        t = (logical_y - self._logical_horizon_y) / (self._logical_bottom_y - self._logical_horizon_y)
-        return horizon_y + t * (bottom_y - horizon_y)
+        """Maps logical Y (140..660) using true 1/z perspective matching the floor & walls."""
+        _, _, _, horizon_y, bottom_y, w_horizon, w_bottom = self._get_geometry()
+        u = (logical_y - self._logical_horizon_y) / (self._logical_bottom_y - self._logical_horizon_y)
+        z_far = w_bottom / max(1.0, w_horizon)
+        z_near = 1.0
+        z = max(0.25, z_far + (z_near - z_far) * u)
+        inv_z_far = 1.0 / z_far
+        inv_z_near = 1.0 / z_near
+        t_screen = ((1.0 / z) - inv_z_far) / max(1e-6, inv_z_near - inv_z_far)
+        return horizon_y + t_screen * (bottom_y - horizon_y)
 
     def get_lane_x(self, lane: int, logical_y: float) -> float:
         """
@@ -221,73 +249,197 @@ class CorridorView:
         z_far = w_bottom / max(1.0, w_horizon)
         z_near = 1.0
         wall_z_scale = 300.0
-        wall_scroll = self._floor_offset * (wall_z_scale / 110.0)
+        wall_scroll = self._scroll_dist * (wall_z_scale / 110.0)
 
         # Left Wall: sx from 0 to int(x_far_l)
-        if self._wall_tex_left is not None and x_far_l > x_near_l:
-            tex_w, tex_h = self._wall_tex_left.get_size()
+        if self._wall_left_mips and x_far_l > x_near_l:
+            base_w, _ = self._wall_left_mips[0].get_size()
             span_x = x_far_l - x_near_l
             for sx in range(0, int(x_far_l), strip_w):
-                # u=0 at x_far_l (horizon), u=1 at x_near_l (bottom), u>1 towards x=0
                 u = (x_far_l - sx) / span_x
+                u_next = (x_far_l - min(int(x_far_l), sx + strip_w)) / span_x
                 y_bot = horizon_y + (bottom_y - horizon_y) * u
                 y_top = y_top_far + (y_top_near - y_top_far) * u
                 col_h = max(2, int(y_bot - y_top))
 
-                # 1/z depth along wall
                 inv_z = (1.0 / z_far) + (1.0 / z_near - 1.0 / z_far) * u
+                inv_z_next = (1.0 / z_far) + (1.0 / z_near - 1.0 / z_far) * u_next
                 z = 1.0 / max(0.08, inv_z)
-                tex_x = int((z * wall_z_scale + wall_scroll) % tex_w)
+                z_next = 1.0 / max(0.08, inv_z_next)
+                d_tex = abs(z - z_next) * wall_z_scale
+
+                mip = self._pick_mip(self._wall_left_mips, d_tex, strip_w)
+                mw, mh = mip.get_size()
+                tex_x = int(((z * wall_z_scale + wall_scroll) * (mw / base_w)) % mw)
 
                 col_w = min(strip_w, int(x_far_l) - sx)
                 if col_w <= 0:
                     continue
-                src_rect = pygame.Rect(tex_x, 0, 1, tex_h)
-                strip_surf = pygame.transform.scale(self._wall_tex_left.subsurface(src_rect), (col_w, col_h))
+                src_rect = pygame.Rect(tex_x, 0, 1, mh)
+                strip_surf = pygame.transform.scale(mip.subsurface(src_rect), (col_w, col_h))
                 self._screen.blit(strip_surf, (sx, int(y_top)))
 
         # Right Wall: sx from int(x_far_r) to screen_w (mirrored texture)
-        if self._wall_tex_right is not None and x_near_r > x_far_r:
-            tex_w, tex_h = self._wall_tex_right.get_size()
+        if self._wall_right_mips and x_near_r > x_far_r:
+            base_w, _ = self._wall_right_mips[0].get_size()
             span_x = x_near_r - x_far_r
             for sx in range(int(x_far_r), screen_w, strip_w):
                 u = (sx - x_far_r) / span_x
+                u_next = (min(screen_w, sx + strip_w) - x_far_r) / span_x
                 y_bot = horizon_y + (bottom_y - horizon_y) * u
                 y_top = y_top_far + (y_top_near - y_top_far) * u
                 col_h = max(2, int(y_bot - y_top))
 
                 inv_z = (1.0 / z_far) + (1.0 / z_near - 1.0 / z_far) * u
+                inv_z_next = (1.0 / z_far) + (1.0 / z_near - 1.0 / z_far) * u_next
                 z = 1.0 / max(0.08, inv_z)
-                tex_x = int((tex_w - 1 - ((z * wall_z_scale + wall_scroll) % tex_w)) % tex_w)
+                z_next = 1.0 / max(0.08, inv_z_next)
+                d_tex = abs(z_next - z) * wall_z_scale
+
+                mip = self._pick_mip(self._wall_right_mips, d_tex, strip_w)
+                mw, mh = mip.get_size()
+                pos_m = ((z * wall_z_scale + wall_scroll) * (mw / base_w)) % mw
+                tex_x = int((mw - 1 - pos_m) % mw)
 
                 col_w = min(strip_w, screen_w - sx)
                 if col_w <= 0:
                     continue
-                src_rect = pygame.Rect(tex_x, 0, 1, tex_h)
-                strip_surf = pygame.transform.scale(self._wall_tex_right.subsurface(src_rect), (col_w, col_h))
+                src_rect = pygame.Rect(tex_x, 0, 1, mh)
+                strip_surf = pygame.transform.scale(mip.subsurface(src_rect), (col_w, col_h))
                 self._screen.blit(strip_surf, (sx, int(y_top)))
 
+    @staticmethod
+    def _build_mipmaps(surf: pygame.Surface) -> List[pygame.Surface]:
+        """Builds 4 pre-filtered mipmap levels (1x, 1/2x, 1/4x, 1/8x) to prevent texture blinking."""
+        mips = [surf]
+        cur = surf
+        for _ in range(3):
+            w, h = cur.get_size()
+            nw, nh = max(8, w // 2), max(8, h // 2)
+            cur = pygame.transform.smoothscale(cur, (nw, nh))
+            mips.append(cur)
+        return mips
+
+    @staticmethod
+    def _pick_mip(mips: List[pygame.Surface], d_tex: float, step_px: float) -> pygame.Surface:
+        ratio = d_tex / max(1.0, step_px)
+        if ratio >= 6.0 and len(mips) > 3:
+            return mips[3]
+        if ratio >= 3.0 and len(mips) > 2:
+            return mips[2]
+        if ratio >= 1.5 and len(mips) > 1:
+            return mips[1]
+        return mips[0]
+
+    def _draw_3d_ceiling(
+        self,
+        screen_w: int,
+        screen_h: int,
+        center_x: float,
+        horizon_y: float,
+        w_horizon: float,
+        w_bottom: float,
+        wall_h_far: float,
+    ) -> None:
+        """Draws a 3D perspective ceiling with recessed beams and receding overhead lights."""
+        vp_y = horizon_y * 0.65
+        y_top_far = horizon_y - wall_h_far
+        y_top_near = vp_y + (y_top_far - vp_y) * (w_bottom / max(1.0, w_horizon))
+        x_far_l = center_x - w_horizon / 2
+        x_far_r = center_x + w_horizon / 2
+        x_near_l = center_x - w_bottom / 2
+        x_near_r = center_x + w_bottom / 2
+
+        # Ceiling trapezoid
+        pygame.draw.polygon(
+            self._screen,
+            (182, 196, 194),
+            [(0, min(0, y_top_near)), (screen_w, min(0, y_top_near)), (x_far_r, y_top_far), (x_far_l, y_top_far)],
+        )
+        # Side ceiling bevel edges
+        pygame.draw.line(self._screen, Palette.SLATE_FRAME, (x_far_l, y_top_far), (x_near_l, y_top_near), 2)
+        pygame.draw.line(self._screen, Palette.SLATE_FRAME, (x_far_r, y_top_far), (x_near_r, y_top_near), 2)
+
+        # Receding 3D ceiling ribs & fluorescent light panels synced with scroll
+        z_far = w_bottom / max(1.0, w_horizon)
+        phase = (self._scroll_dist * 0.008) % 1.0
+        for i in range(6):
+            # Exponential depth spacing for 3D perspective
+            frac = ((i + (1.0 - phase)) / 6.0) ** 1.7
+            if frac <= 0.03 or frac >= 1.0:
+                continue
+            y_rib = y_top_far * (1.0 - frac) + max(-40.0, y_top_near) * frac
+            if y_rib < 0 or y_rib > y_top_far + 2:
+                continue
+            half_w = (w_horizon * 0.5) + (w_bottom * 0.5 - w_horizon * 0.5) * frac
+            lx, rx = int(center_x - half_w), int(center_x + half_w)
+            pygame.draw.line(self._screen, (148, 166, 168), (lx, int(y_rib)), (rx, int(y_rib)), max(1, int(2 * frac)))
+
+            # Glowing light strip in center of ceiling bay
+            lw = max(8, int(half_w * 0.42))
+            lh = max(2, int(6 * frac))
+            light_rect = pygame.Rect(int(center_x - lw // 2), int(y_rib - lh // 2), lw, lh)
+            pygame.draw.rect(self._screen, Palette.SKY_WHITE, light_rect)
+
+    def _draw_depth_fog(self, screen_w: int, screen_h: int, center_x: float, horizon_y: float, bottom_y: float, w_horizon: float, w_bottom: float) -> None:
+        """Applies cached 3D depth fog near the horizon and corner AO along wall-floor seams."""
+        if self._depth_overlay is None or self._depth_overlay_size != (screen_w, screen_h):
+            ov = pygame.Surface((screen_w, screen_h), pygame.SRCALPHA)
+            # Horizon depth shadow band (darkens far walls & floor into vanishing point)
+            fog_top = max(0, int(horizon_y - w_horizon * 0.52))
+            fog_bot = min(screen_h, int(horizon_y + (bottom_y - horizon_y) * 0.48))
+            for sy in range(fog_top, fog_bot):
+                if sy < horizon_y:
+                    dist = (horizon_y - sy) / max(1.0, horizon_y - fog_top)
+                else:
+                    dist = (sy - horizon_y) / max(1.0, fog_bot - horizon_y)
+                alpha = int(105 * max(0.0, 1.0 - dist) ** 1.6)
+                if alpha > 0:
+                    pygame.draw.line(ov, (*Palette.DEEP_NIGHT, alpha), (0, sy), (screen_w, sy))
+
+            # Subtle wall-floor corner ambient occlusion
+            for off, alpha in ((0, 75), (4, 42), (9, 20)):
+                pygame.draw.line(
+                    ov,
+                    (*Palette.DEEP_NIGHT, alpha),
+                    (center_x - w_horizon / 2 + off, horizon_y),
+                    (center_x - w_bottom / 2 + off * 2, bottom_y),
+                    4,
+                )
+                pygame.draw.line(
+                    ov,
+                    (*Palette.DEEP_NIGHT, alpha),
+                    (center_x + w_horizon / 2 - off, horizon_y),
+                    (center_x + w_bottom / 2 - off * 2, bottom_y),
+                    4,
+                )
+
+            self._depth_overlay = ov
+            self._depth_overlay_size = (screen_w, screen_h)
+
+        self._screen.blit(self._depth_overlay, (0, 0))
+
     def render_corridor(self, progress: float, dt: float, player_speed: float) -> None:
-        """Draws converging walls (wall.png), perspective-mapped floor.png, and finish1/finish2 door."""
+        """Draws 3D ceiling, converging walls (wall.png), perspective-mapped floor.png, and finish1/finish2 door."""
         screen_w, screen_h, center_x, horizon_y, bottom_y, w_horizon, w_bottom = self._get_geometry()
 
-        # Advance scroll offset & player animation only while moving
+        # Advance continuous scroll distance (prevents wall/floor wrap desync blink)
         scroll_tex_h = self._floor_tex.get_height() if self._floor_tex is not None else 512
-        self._floor_offset = (self._floor_offset + player_speed * dt * 0.45) % scroll_tex_h
+        self._scroll_dist += player_speed * dt * 0.45
+        self._floor_offset = self._scroll_dist % scroll_tex_h
         self._update_player_anim(progress, dt)
 
-        # 1. Ceiling / Back Wall
-        self._screen.fill((221, 228, 220))  # Matches top ceiling tone of wall.png & finish1/2.png
-
-        # Wall height at horizon matches 2:1 aspect of finish1/finish2.png (512x256)
+        # 1. Ceiling / Back Wall (3D perspective ceiling + recessed lights)
+        self._screen.fill((198, 210, 208))
         wall_h_far = w_horizon * 0.5
+        self._draw_3d_ceiling(screen_w, screen_h, center_x, horizon_y, w_horizon, w_bottom, wall_h_far)
 
-        # 2. Perspective-mapped Left & Right Walls
+        # 2. Perspective-mapped Left & Right Walls (mipmapped)
         self._draw_perspective_walls(
             screen_w, screen_h, center_x, horizon_y, bottom_y, w_horizon, w_bottom, wall_h_far
         )
 
-        # 3. Perspective-mapped Floor using assets/floor.png
+        # 3. Perspective-mapped Floor using mipmapped assets/floor.png
         floor_points = [
             (center_x - w_horizon / 2, horizon_y),
             (center_x + w_horizon / 2, horizon_y),
@@ -296,8 +448,8 @@ class CorridorView:
         ]
         pygame.draw.polygon(self._screen, Palette.FLOOR_MAIN, floor_points)
 
-        if self._floor_tex is not None:
-            tex_w, tex_h = self._floor_tex.get_size()
+        if self._floor_mips:
+            base_w, base_h = self._floor_mips[0].get_size()
 
             z_near = 1.0
             z_far = w_bottom / max(1.0, w_horizon)
@@ -310,18 +462,26 @@ class CorridorView:
             span_y = max(1.0, bottom_y - horizon_y)
 
             for sy in range(y_start, y_end, strip_h):
-                t = (sy - horizon_y) / span_y
-                t = max(0.0, min(1.0, t))
+                t = max(0.0, min(1.0, (sy - horizon_y) / span_y))
+                t_next = max(0.0, min(1.0, (min(y_end, sy + strip_h) - horizon_y) / span_y))
                 w_at_y = max(2, int(w_horizon + (w_bottom - w_horizon) * t))
 
-                # True 1/z perspective depth mapping
                 inv_z = inv_z_far + (inv_z_near - inv_z_far) * t
+                inv_z_next = inv_z_far + (inv_z_near - inv_z_far) * t_next
                 z = 1.0 / inv_z
-                tex_y = int((z * 110.0 + self._floor_offset) % tex_h)
+                z_next = 1.0 / inv_z_next
+                d_tex = abs(z - z_next) * 110.0
+
+                mip = self._pick_mip(self._floor_mips, d_tex, strip_h)
+                mw, mh = mip.get_size()
+                tex_y = int(((z * 110.0 + self._scroll_dist) * (mh / base_h)) % mh)
                 row_h = min(strip_h, y_end - sy)
-                src_rect = pygame.Rect(0, tex_y, tex_w, 1)
-                strip_surf = pygame.transform.scale(self._floor_tex.subsurface(src_rect), (w_at_y, row_h))
+                src_rect = pygame.Rect(0, tex_y, mw, 1)
+                strip_surf = pygame.transform.scale(mip.subsurface(src_rect), (w_at_y, row_h))
                 self._screen.blit(strip_surf, (int(center_x - w_at_y / 2), sy))
+
+        # 3b. 3D Depth Fog & Wall-Floor Ambient Occlusion
+        self._draw_depth_fog(screen_w, screen_h, center_x, horizon_y, bottom_y, w_horizon, w_bottom)
 
         # 4. Wall-to-floor baseboard trim lines
         pygame.draw.line(
@@ -398,19 +558,52 @@ class CorridorView:
 
         if progress >= 75.0:
             approach = max(0.0, min(1.0, (progress - 75.0) / 25.0))
-            door_scale = 0.35 + 0.65 * approach
+            # 1/z perspective door growth (slow far away, looms naturally as you approach)
+            door_scale = (1.0 / (2.8 - 1.8 * approach))
             dw = max(2, int(full_dw * door_scale))
             dh = max(2, int(full_dh * door_scale))
             dx = int(center_x - dw / 2)
             dy = int(horizon_y - dh)
 
-            finish_tex = self._finish_open if (progress >= 90.0 and self._finish_open is not None) else self._finish_closed
-            if finish_tex is not None:
-                scaled_finish = pygame.transform.scale(finish_tex, (dw, dh))
-                # Fade in smoothly as it emerges from the horizon mist (75% -> 82%)
-                fade_alpha = int(255 * min(1.0, (progress - 75.0) / 7.0))
-                scaled_finish.set_alpha(fade_alpha)
-                self._screen.blit(scaled_finish, (dx, dy))
+            fade_alpha = int(255 * min(1.0, (progress - 75.0) / 7.0))
+            if self._finish_closed is not None and self._finish_open is not None:
+                if progress < 88.0:
+                    surf = pygame.transform.scale(self._finish_closed, (dw, dh))
+                    surf.set_alpha(fade_alpha)
+                    self._screen.blit(surf, (dx, dy))
+                elif progress < 92.0:
+                    # Smooth cross-fade from closed -> open door
+                    open_ratio = (progress - 88.0) / 4.0
+                    closed_s = pygame.transform.scale(self._finish_closed, (dw, dh))
+                    open_s = pygame.transform.scale(self._finish_open, (dw, dh))
+                    closed_s.set_alpha(int(fade_alpha * (1.0 - open_ratio)))
+                    open_s.set_alpha(int(fade_alpha * open_ratio))
+                    self._screen.blit(closed_s, (dx, dy))
+                    self._screen.blit(open_s, (dx, dy))
+                else:
+                    surf = pygame.transform.scale(self._finish_open, (dw, dh))
+                    surf.set_alpha(fade_alpha)
+                    self._screen.blit(surf, (dx, dy))
+
+                # Warm interior light spill onto corridor floor as door opens
+                if progress >= 88.0:
+                    spill_t = min(1.0, (progress - 88.0) / 6.0)
+                    spill_h = max(8, int((bottom_y - horizon_y) * 0.24 * door_scale))
+                    top_lw = max(4, int(dw * 0.22))
+                    bot_lw = max(8, int(dw * 0.42))
+                    spill_surf = pygame.Surface((bot_lw + 4, spill_h + 2), pygame.SRCALPHA)
+                    cx_s = spill_surf.get_width() // 2
+                    pygame.draw.polygon(
+                        spill_surf,
+                        (255, 244, 198, int(75 * spill_t)),
+                        [(cx_s - top_lw // 2, 0), (cx_s + top_lw // 2, 0), (cx_s + bot_lw // 2, spill_h), (cx_s - bot_lw // 2, spill_h)],
+                    )
+                    self._screen.blit(spill_surf, (int(center_x - cx_s), int(horizon_y)))
+            elif self._finish_open is not None or self._finish_closed is not None:
+                tex = self._finish_open if (progress >= 90.0 and self._finish_open is not None) else self._finish_closed
+                surf = pygame.transform.scale(tex, (dw, dh))
+                surf.set_alpha(fade_alpha)
+                self._screen.blit(surf, (dx, dy))
             else:
                 door_rect = pygame.Rect(dx, dy, dw, dh)
                 pygame.draw.rect(self._screen, (140, 82, 42), door_rect, border_radius=4)
@@ -421,70 +614,74 @@ class CorridorView:
         _, screen_h, center_x, horizon_y, bottom_y, w_horizon, w_bottom = self._get_geometry()
         scale_y = screen_h / 720.0
 
-        # Near finish (>= 90%), player runs forward toward the open Ruang Dosen door at the horizon
+        # Near finish (>= 90%), player runs forward in 1/z perspective toward the open door
         if progress >= 90.0:
             finish_t = max(0.0, min(1.0, (progress - 90.0) / 10.0))
-            logical_y = player.y + (self._logical_horizon_y + 30.0 - player.y) * finish_t
-            py = self._logical_to_screen_y(logical_y)
-            persp_t = max(0.28, min(1.0, (py - horizon_y) / max(1.0, bottom_y - horizon_y)))
-            corridor_w = w_horizon + (w_bottom - w_horizon) * max(0.0, min(1.0, (py - horizon_y) / max(1.0, bottom_y - horizon_y)))
-            # Smoothly steer from current lane toward center door (lane 1)
-            lane_f = player.lane + (1.0 - player.lane) * finish_t
+            ease_t = finish_t * finish_t * (3.0 - 2.0 * finish_t)
+            logical_y = player.y + (self._logical_horizon_y - player.y) * finish_t
+            feet_y = self._logical_to_screen_y(logical_y)
+            t_pos = max(0.0, min(1.0, (feet_y - horizon_y) / max(1.0, bottom_y - horizon_y)))
+            persp_t = max(0.28, 0.28 + 0.72 * t_pos)
+            corridor_w = w_horizon + (w_bottom - w_horizon) * t_pos
+            lane_f = player.lane + (1.0 - player.lane) * ease_t
             px = center_x + (lane_f - 1.0) * (corridor_w / 3.0)
+            entry_alpha = int(255 * max(0.0, min(1.0, (100.0 - progress) / 2.0))) if progress >= 98.0 else 255
         else:
             persp_t = 1.0
+            feet_y = self._logical_to_screen_y(player.y)
             px = self.get_lane_x(player.lane, player.y)
-            py = self._logical_to_screen_y(player.y)
+            entry_alpha = 255
 
         pw = int(player.width * scale_y * persp_t)
         ph = int(player.height * scale_y * persp_t)
-        feet_y = int(py + ph)
+        feet_yi = int(feet_y)
 
         frames, _ = self._player_anims.get(self._player_anim_state, ([], []))
         if frames:
             sprite = frames[self._player_anim_idx % len(frames)]
-            sprite_scale = scale_y * 0.85 * persp_t
+            sprite_scale = scale_y * 0.90 * persp_t
             sw = max(1, int(sprite.get_width() * sprite_scale))
             sh = max(1, int(sprite.get_height() * sprite_scale))
             scaled = pygame.transform.scale(sprite, (sw, sh))
 
-            # Shadow at feet
-            shadow_rect = pygame.Rect(int(px - sw * 0.42), feet_y - int(6 * scale_y * persp_t), int(sw * 0.84), max(2, int(14 * scale_y * persp_t)))
-            pygame.draw.ellipse(self._screen, (12, 14, 22), shadow_rect)
+            # Shadow directly under her shoes on the floor
+            shadow_h = max(3, int(14 * scale_y * persp_t))
+            shadow_rect = pygame.Rect(int(px - sw * 0.38), feet_yi - shadow_h // 2, int(sw * 0.76), shadow_h)
+            shadow_surf = pygame.Surface(shadow_rect.size, pygame.SRCALPHA)
+            pygame.draw.ellipse(shadow_surf, (9, 20, 26, 150), (0, 0, shadow_rect.width, shadow_rect.height))
+            self._screen.blit(shadow_surf, shadow_rect.topleft)
 
             # SpeedBuff / SlowDown ring at feet if active
             if player.has_speed_effect and progress < 90.0:
                 ring_color = (50, 255, 150) if player.is_buff else (255, 90, 90)
-                pygame.draw.ellipse(self._screen, ring_color, shadow_rect.inflate(8, 4), width=2)
+                pygame.draw.ellipse(self._screen, ring_color, shadow_rect.inflate(10, 4), width=2)
 
+            # playerRun/Start/Finish GIFs have ~20% transparent padding below the shoes
+            bottom_pad = int(sh * 0.20)
             blit_x = int(px - sw / 2)
-            blit_y = int(feet_y - sh + 16 * scale_y * persp_t)
+            blit_y = int(feet_yi - sh + bottom_pad)
+            if entry_alpha < 255:
+                scaled.set_alpha(entry_alpha)
             self._screen.blit(scaled, (blit_x, blit_y))
-
-            tag_surf = self._font_tag.render("MAHASISWA", True, (255, 255, 255))
-            self._screen.blit(tag_surf, tag_surf.get_rect(center=(int(px), int(blit_y - 10))))
             return
 
         # Fallback rectangle if GIFs missing
-        shadow_rect = pygame.Rect(int(px - pw * 0.46), int(py + ph - 4), int(pw * 0.92), int(12 * scale_y))
+        shadow_rect = pygame.Rect(int(px - pw * 0.46), feet_yi - 6, int(pw * 0.92), int(12 * scale_y))
         pygame.draw.ellipse(self._screen, (12, 14, 22), shadow_rect)
 
         body_color = (60, 180, 110)
         if player.has_speed_effect:
             body_color = (50, 255, 150) if player.is_buff else (255, 100, 100)
 
-        char_rect = pygame.Rect(int(px - pw / 2), int(py), pw, ph)
+        char_rect = pygame.Rect(int(px - pw / 2), feet_yi - ph, pw, ph)
         pygame.draw.rect(self._screen, body_color, char_rect, border_radius=8)
         pygame.draw.rect(self._screen, (240, 240, 255), char_rect, width=2, border_radius=8)
 
-        pack_rect = pygame.Rect(int(px - pw * 0.3), int(py + ph * 0.18), int(pw * 0.6), int(ph * 0.4))
+        pack_rect = pygame.Rect(int(px - pw * 0.3), char_rect.top + int(ph * 0.18), int(pw * 0.6), int(ph * 0.4))
         pygame.draw.rect(self._screen, (40, 80, 160), pack_rect, border_radius=4)
 
-        tag_surf = self._font_tag.render("MAHASISWA", True, (255, 255, 255))
-        self._screen.blit(tag_surf, tag_surf.get_rect(center=(int(px), int(py - 12))))
-
     def draw_npc(self, npc: NPC) -> None:
-        """Renders an NPC (Student / Professor) with perspective scale."""
+        """Renders an NPC (Student / Professor) with true perspective scale and grounded feet."""
         if not npc.is_active or npc.y < self._logical_horizon_y or npc.y > self._logical_bottom_y + 40:
             return
 
@@ -493,8 +690,9 @@ class CorridorView:
         nx = self.get_lane_x(npc.lane, npc.y)
         ny = self._logical_to_screen_y(npc.y)
 
-        # Perspective scale factor (0.4 near horizon, 1.0 near bottom)
-        t = max(0.4, min(1.0, (ny - horizon_y) / max(1.0, bottom_y - horizon_y)))
+        # True perspective scale factor (0.28 at horizon -> 1.0 at bottom)
+        t_pos = max(0.0, min(1.0, (ny - horizon_y) / max(1.0, bottom_y - horizon_y)))
+        t = 0.28 + 0.72 * t_pos
 
         if isinstance(npc, Professor) and self._dosen_frames:
             frame_idx = npc.frame_index % len(self._dosen_frames)
@@ -503,31 +701,38 @@ class CorridorView:
             scaled_h = max(1, int(sprite.get_height() * t * scale_y))
             scaled = pygame.transform.scale(sprite, (scaled_w, scaled_h))
 
+            shadow_h = max(3, int(10 * t * scale_y))
+            shadow_rect = pygame.Rect(int(nx - scaled_w * 0.42), int(ny - shadow_h // 2), int(scaled_w * 0.84), shadow_h)
+            shadow_surf = pygame.Surface(shadow_rect.size, pygame.SRCALPHA)
+            pygame.draw.ellipse(shadow_surf, (9, 20, 26, 145), (0, 0, shadow_rect.width, shadow_rect.height))
+            self._screen.blit(shadow_surf, shadow_rect.topleft)
+
             blit_x = int(nx - scaled_w / 2)
-            blit_y = int(ny - scaled_h + 10 * scale_y)
-
-            shadow_rect = pygame.Rect(int(nx - scaled_w / 2), int(ny + 6 * scale_y), scaled_w, int(10 * t * scale_y))
-            pygame.draw.ellipse(self._screen, (12, 14, 22), shadow_rect)
-
+            blit_y = int(ny - scaled_h + int(scaled_h * 0.03))
             self._screen.blit(scaled, (blit_x, blit_y))
+            head_y = blit_y
         else:
-            w = int(npc.width * t * scale_y)
-            h = int(npc.height * t * scale_y)
+            w = max(8, int(npc.width * t * scale_y))
+            h = max(16, int(npc.height * t * scale_y))
 
-            shadow_rect = pygame.Rect(int(nx - w / 2), int(ny + h - 4), w, int(10 * t * scale_y))
-            pygame.draw.ellipse(self._screen, (12, 14, 22), shadow_rect)
+            shadow_h = max(3, int(10 * t * scale_y))
+            shadow_rect = pygame.Rect(int(nx - w * 0.5), int(ny - shadow_h // 2), w, shadow_h)
+            shadow_surf = pygame.Surface(shadow_rect.size, pygame.SRCALPHA)
+            pygame.draw.ellipse(shadow_surf, (9, 20, 26, 145), (0, 0, shadow_rect.width, shadow_rect.height))
+            self._screen.blit(shadow_surf, shadow_rect.topleft)
 
-            body_rect = pygame.Rect(int(nx - w / 2), int(ny), w, h)
+            body_rect = pygame.Rect(int(nx - w / 2), int(ny - h), w, h)
             pygame.draw.rect(self._screen, npc.color, body_rect, border_radius=6)
             pygame.draw.rect(self._screen, (240, 240, 255), body_rect, width=2, border_radius=6)
+            head_y = body_rect.top
 
         tag_text = "DOSEN" if isinstance(npc, Professor) else "MAHASISWA"
         tag_color = (255, 230, 100) if isinstance(npc, Professor) else (180, 220, 255)
         tag_surf = self._font_tag.render(tag_text, True, tag_color)
-        self._screen.blit(tag_surf, tag_surf.get_rect(center=(int(nx), int(ny - 14))))
+        self._screen.blit(tag_surf, tag_surf.get_rect(center=(int(nx), int(head_y - 12))))
 
     def draw_powerup(self, powerup: PowerUp) -> None:
-        """Renders SpeedBoost or SlowDown item."""
+        """Renders SpeedBoost or SlowDown item inside a glowing animated orb."""
         if not powerup.is_active or powerup.y < self._logical_horizon_y or powerup.y > self._logical_bottom_y + 40:
             return
 
@@ -535,13 +740,49 @@ class CorridorView:
         scale_y = screen_h / 720.0
         x = self.get_lane_x(powerup.lane, powerup.y)
         y = self._logical_to_screen_y(powerup.y)
-        t = max(0.4, min(1.0, (y - horizon_y) / max(1.0, bottom_y - horizon_y)))
-        rad = max(4, int(powerup.radius * t * scale_y))
+        t_pos = max(0.0, min(1.0, (y - horizon_y) / max(1.0, bottom_y - horizon_y)))
+        t = 0.28 + 0.72 * t_pos
+        rad = max(10, int(powerup.radius * 1.6 * t * scale_y))
 
-        pygame.draw.circle(self._screen, powerup.color, (int(x), int(y)), rad)
-        pygame.draw.circle(self._screen, (255, 255, 255), (int(x), int(y)), rad, width=2)
+        # Floor shadow beneath hovering orb
+        sh_w = max(10, int(rad * 1.3))
+        sh_h = max(3, int(rad * 0.35))
+        sh_surf = pygame.Surface((sh_w, sh_h), pygame.SRCALPHA)
+        pygame.draw.ellipse(sh_surf, (9, 20, 26, 95), (0, 0, sh_w, sh_h))
+        self._screen.blit(sh_surf, (int(x - sh_w // 2), int(y - sh_h // 2)))
 
-        symbol = "⚡" if isinstance(powerup, SpeedBoost) else "🐢"
-        sym_surf = self._font_tag.render(symbol, True, (255, 255, 255))
-        self._screen.blit(sym_surf, sym_surf.get_rect(center=(int(x), int(y))))
+        # Gentle floating & pulse animation above floor contact point
+        ticks = pygame.time.get_ticks() * 0.006
+        bob_y = math.sin(ticks + powerup.lane) * 4.0 * t * scale_y
+        pulse = 0.88 + 0.12 * math.sin(ticks * 1.6 + powerup.lane)
+        cx, cy = int(x), int(y - rad * 0.85 + bob_y)
+
+        is_speed = isinstance(powerup, SpeedBoost)
+        glow_rgb = (90, 235, 155) if is_speed else (235, 92, 102)
+        ring_rgb = Palette.WIN_TEXT if is_speed else Palette.LOSE_TEXT
+
+        # Subtle, highly-transparent layered orb aura so the icon stays crisp & appealing
+        outer_r = max(14, int(rad * 1.65 * pulse))
+        orb_surf = pygame.Surface((outer_r * 2 + 4, outer_r * 2 + 4), pygame.SRCALPHA)
+        oc = outer_r + 2
+        pygame.draw.circle(orb_surf, (*glow_rgb, 26), (oc, oc), outer_r)
+        pygame.draw.circle(orb_surf, (*glow_rgb, 48), (oc, oc), max(8, int(rad * 1.25)))
+        pygame.draw.circle(orb_surf, (*glow_rgb, 72), (oc, oc), rad)
+        pygame.draw.circle(orb_surf, (*ring_rgb, 150), (oc, oc), rad, width=max(1, int(1.5 * t)))
+        # Soft glass highlight arc
+        spec_r = max(2, rad // 4)
+        pygame.draw.circle(orb_surf, (255, 255, 255, 70), (oc - rad // 3, oc - rad // 3), spec_r)
+        self._screen.blit(orb_surf, (cx - oc, cy - oc))
+
+        icon_key = "speed_up" if is_speed else "slow_down"
+        icon = self._powerup_icons.get(icon_key)
+        if icon is not None:
+            ih = max(14, int(rad * 1.48))
+            iw = max(10, int(ih * icon.get_width() / max(1, icon.get_height())))
+            scaled_icon = pygame.transform.smoothscale(icon, (iw, ih))
+            self._screen.blit(scaled_icon, scaled_icon.get_rect(center=(cx, cy)))
+        else:
+            symbol = ">>" if is_speed else "<<"
+            sym_surf = self._font_tag.render(symbol, True, (255, 255, 255))
+            self._screen.blit(sym_surf, sym_surf.get_rect(center=(cx, cy)))
 
