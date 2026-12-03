@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 import pygame
 from PIL import Image, ImageSequence
-from ..palette import Palette
+from ..palette import Palette, load_pixel_font
 
 
 class MenuView:
@@ -27,14 +27,14 @@ class MenuView:
         self._screen = screen
         self._assets_dir = Path(__file__).resolve().parent.parent.parent / "assets"
 
-        # Load title pixel font + crisp UI fonts for buttons & labels
-        self._font_path = self._assets_dir / "fonts" / "GeistPixel-Regular-VariableFont_ELSH.ttf"
-        self._font_title = self._load_font(self._font_path, 44, bold=True)
-        self._font_btn = self._load_ui_font("segoeui,tahoma,arial", 16, bold=True)
-        self._font_sub = self._load_ui_font("segoeui,tahoma,arial", 15, bold=True)
-        self._font_mini = self._load_ui_font("consolas,couriernew,arial", 12, bold=True)
-        self._font_body = self._load_ui_font("segoeui,tahoma,arial", 16, bold=False)
-        self._font_small = self._load_ui_font("segoeui,tahoma,arial", 13, bold=False)
+        # Load readable pixel font (Pixelify Sans) across menu, buttons, labels, and sub-windows
+        self._font_path = self._assets_dir / "fonts" / "PixelifySans.ttf"
+        self._font_title = load_pixel_font(42, bold=True)
+        self._font_btn = load_pixel_font(17, bold=True)
+        self._font_sub = load_pixel_font(16, bold=True)
+        self._font_mini = load_pixel_font(12, bold=True)
+        self._font_body = load_pixel_font(16, bold=False)
+        self._font_small = load_pixel_font(14, bold=False)
         self._last_font_scale: float = 1.0
 
         # Load animated GIF frames (raw + cached scaled) for menu background
@@ -122,12 +122,12 @@ class MenuView:
         scale = current_size[1] / 720.0
         if abs(scale - self._last_font_scale) > 0.05:
             self._last_font_scale = scale
-            self._font_title = self._load_font(self._font_path, max(28, int(44 * scale)), bold=True)
-            self._font_btn = self._load_ui_font("segoeui,tahoma,arial", max(14, int(16 * scale)), bold=True)
-            self._font_sub = self._load_ui_font("segoeui,tahoma,arial", max(13, int(15 * scale)), bold=True)
-            self._font_mini = self._load_ui_font("consolas,couriernew,arial", max(10, int(12 * scale)), bold=True)
-            self._font_body = self._load_ui_font("segoeui,tahoma,arial", max(13, int(16 * scale)), bold=False)
-            self._font_small = self._load_ui_font("segoeui,tahoma,arial", max(11, int(13 * scale)), bold=False)
+            self._font_title = load_pixel_font(max(26, int(42 * scale)), bold=True)
+            self._font_btn = load_pixel_font(max(14, int(17 * scale)), bold=True)
+            self._font_sub = load_pixel_font(max(13, int(16 * scale)), bold=True)
+            self._font_mini = load_pixel_font(max(10, int(12 * scale)), bold=True)
+            self._font_body = load_pixel_font(max(13, int(16 * scale)), bold=False)
+            self._font_small = load_pixel_font(max(12, int(14 * scale)), bold=False)
 
     def update(self, dt: float) -> None:
         """Advances animated GIF background."""
@@ -168,7 +168,7 @@ class MenuView:
     ) -> None:
         """Draws crisp pixel text with a vertical color gradient, 1px outline, and 3D pixel shadow."""
         cx, cy = center
-        base_surf = font.render(text, True, (255, 255, 255)).convert_alpha()
+        base_surf = font.render(text, False, (255, 255, 255)).convert_alpha()
         tw, th = base_surf.get_size()
 
         # Apply vertical gradient onto base_surf using alpha mask
@@ -182,12 +182,12 @@ class MenuView:
         grad_surf.blit(base_surf, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
 
         # 3D extruded pixel drop shadow
-        shadow_surf = font.render(text, True, shadow_color)
+        shadow_surf = font.render(text, False, shadow_color)
         for step in range(shadow_depth, 0, -1):
             self._screen.blit(shadow_surf, shadow_surf.get_rect(center=(cx + step, cy + step)))
 
         # Crisp 1px pixel outline
-        outline_surf = font.render(text, True, outline_color)
+        outline_surf = font.render(text, False, outline_color)
         for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
             self._screen.blit(outline_surf, outline_surf.get_rect(center=(cx + dx, cy + dy)))
 

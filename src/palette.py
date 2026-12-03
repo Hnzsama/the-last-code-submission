@@ -6,10 +6,34 @@ Extracted from game pixel-art assets:
 - assets/start_scene.png
 """
 
+from pathlib import Path
 from typing import Tuple
+import pygame
 
 RGB = Tuple[int, int, int]
 RGBA = Tuple[int, int, int, int]
+
+_PIXELIFY_FONT = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "PixelifySans.ttf"
+_PIXEL_FONT_REG = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "Silkscreen-Regular.ttf"
+_PIXEL_FONT_BOLD = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "Silkscreen-Bold.ttf"
+_GEIST_FONT_PATH = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "GeistPixel-Regular-VariableFont_ELSH.ttf"
+
+
+def load_pixel_font(size: int, bold: bool = False) -> pygame.font.Font:
+    """Loads Google Fonts Pixelify Sans (readable pixel font) with Silkscreen/GeistPixel fallback."""
+    font_path = _PIXELIFY_FONT
+    if not font_path.exists():
+        font_path = _PIXEL_FONT_BOLD if (bold and _PIXEL_FONT_BOLD.exists()) else _PIXEL_FONT_REG
+    if not font_path.exists():
+        font_path = _GEIST_FONT_PATH
+    if font_path.exists():
+        try:
+            f = pygame.font.Font(str(font_path), size)
+            f.set_bold(bold)
+            return f
+        except Exception:
+            pass
+    return pygame.font.SysFont("consolas,couriernew", size, bold=bold)
 
 
 class Palette:

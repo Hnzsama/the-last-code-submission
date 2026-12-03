@@ -10,7 +10,7 @@ Displays:
 
 import pygame
 from ..models.player import Player
-from ..palette import Palette
+from ..palette import Palette, load_pixel_font
 
 
 class HUDView:
@@ -20,10 +20,10 @@ class HUDView:
 
     def __init__(self, screen: pygame.Surface):
         self._screen = screen
-        self._font_title = pygame.font.SysFont("segoeui,tahoma,arial", 15, bold=True)
-        self._font_stats = pygame.font.SysFont("segoeui,tahoma,arial", 14)
-        self._font_hint = pygame.font.SysFont("segoeui,tahoma,arial", 12)
-        self._font_bonus = pygame.font.SysFont("segoeui,tahoma,arial", 18, bold=True)
+        self._font_title = load_pixel_font(15, bold=True)
+        self._font_stats = load_pixel_font(13)
+        self._font_hint = load_pixel_font(12)
+        self._font_bonus = load_pixel_font(18, bold=True)
         self._bonus_timer: float = 0.0
         self._bonus_duration: float = 1.4
         self._bonus_amount: float = 0.0

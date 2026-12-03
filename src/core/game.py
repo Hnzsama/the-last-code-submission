@@ -19,7 +19,7 @@ from typing import List, Optional
 import pygame
 
 from .game_state import GameState
-from ..palette import Palette
+from ..palette import Palette, load_pixel_font
 from ..models.player import Player
 from ..models.npc import NPC, Student, Professor
 from ..models.powerup import PowerUp, SpeedBoost, SlowDown
@@ -125,10 +125,10 @@ class Game:
             self.quiz_manager._ai_service = None
         self._apply_volume()
 
-        # Fonts for overlays
-        self._font_title = pygame.font.SysFont("segoeui,tahoma,arial", 34, bold=True)
-        self._font_sub = pygame.font.SysFont("segoeui,tahoma,arial", 19)
-        self._font_body = pygame.font.SysFont("segoeui,tahoma,arial", 15)
+        # Fonts for overlays (pixel font)
+        self._font_title = load_pixel_font(32, bold=True)
+        self._font_sub = load_pixel_font(18)
+        self._font_body = load_pixel_font(15)
 
         # Spawning timers
         self._spawn_timer: float = 0.0
@@ -202,13 +202,10 @@ class Game:
     def _activate_menu_option(self, key: str) -> None:
         """Executes the selected Main Menu action."""
         if key == "start":
-            if not self._intro_played:
-                self._intro_played = True
-                self._save_manager.mark_intro_played()
-                self._intro_view.reset()
-                self.state = GameState.INTRO
-            else:
-                self.reset_game(level=1)
+            self._intro_played = True
+            self._save_manager.mark_intro_played()
+            self._intro_view.reset()
+            self.state = GameState.INTRO
         elif key == "continue":
             if not self._has_played:
                 return
@@ -443,7 +440,7 @@ class Game:
                     if self._menu_view.back_rect.collidepoint(event.pos) or self._menu_view.about_close_rect.collidepoint(event.pos):
                         self.state = GameState.MENU
                 elif self.state == GameState.INTRO:
-                    self.reset_game()
+                    self.reset_game(level=1)
                 elif self.state == GameState.QUIZ:
                     for idx, rect in enumerate(self._quiz_view.option_rects):
                         if rect.collidepoint(event.pos):
@@ -542,7 +539,7 @@ class Game:
                 # --- State: INTRO (Comic Cutscene) ---
                 elif self.state == GameState.INTRO:
                     if event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_ESCAPE):
-                        self.reset_game()
+                        self.reset_game(level=1)
 
                 # --- State: PLAYING ---
                 elif self.state == GameState.PLAYING:
@@ -692,11 +689,13 @@ class Game:
         - powerup.apply_effect(player)
         """
         player_y = self._player.y
+        player_lane = self._player.visual_lane
         hit_range_y = 22.0
+        hit_range_lane = 0.42
 
         # Check collision with NPCs
         for npc in self._npcs:
-            if npc.is_active and npc.lane == self._player.lane:
+            if npc.is_active and abs(float(npc.lane) - player_lane) < hit_range_lane:
                 if abs(npc.y - player_y) < hit_range_y:
                     self._current_interact_is_student = isinstance(npc, Student)
                     bonus_tag = " [+8s Deadline]" if self._current_interact_is_student else ""
@@ -708,7 +707,7 @@ class Game:
 
         # Check collision with PowerUps
         for p in self._powerups:
-            if p.is_active and p.lane == self._player.lane:
+            if p.is_active and abs(float(p.lane) - player_lane) < 0.45:
                 if abs(p.y - player_y) < hit_range_y:
                     # Polymorphic application of effect!
                     p.apply_effect(self._player)

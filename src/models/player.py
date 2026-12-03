@@ -18,6 +18,8 @@ class Player:
         # Encapsulation details:
         self.__score: int = 0               # Private (-int __score)
         self._lane: int = initial_lane      # Protected (#int _lane): 0=Left, 1=Center, 2=Right
+        self._visual_lane: float = float(initial_lane)
+        self._lane_vel: float = 0.0
         self._speed: float = base_speed     # Protected (#float _speed)
         self._base_speed: float = base_speed
 
@@ -73,6 +75,10 @@ class Player:
     def is_buff(self) -> bool:
         return self._is_buff
 
+    @property
+    def visual_lane(self) -> float:
+        return self._visual_lane
+
     # --- Character Movement System ---
     def move_left(self) -> None:
         """Move one lane to the left (0 = Leftmost lane)."""
@@ -91,7 +97,17 @@ class Player:
         self._is_buff = is_buff
 
     def update(self, dt: float) -> None:
-        """Updates internal status effects timer."""
+        """Updates lane transition spring and internal status effects timer."""
+        step_dt = min(dt, 0.05)
+        diff = float(self._lane) - self._visual_lane
+        if abs(diff) > 0.002 or abs(self._lane_vel) > 0.01:
+            omega = 18.0
+            self._lane_vel += (omega * omega * diff - 2.0 * omega * self._lane_vel) * step_dt
+            self._visual_lane += self._lane_vel * step_dt
+        else:
+            self._visual_lane = float(self._lane)
+            self._lane_vel = 0.0
+
         if self._modifier_timer > 0:
             self._modifier_timer -= dt
             if self._modifier_timer <= 0:

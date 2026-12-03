@@ -11,7 +11,7 @@ from PIL import Image, ImageSequence
 from ..models.player import Player
 from ..models.npc import NPC, Student, Professor
 from ..models.powerup import PowerUp, SpeedBoost, SlowDown
-from ..palette import Palette
+from ..palette import Palette, load_pixel_font
 
 
 class CorridorView:
@@ -22,8 +22,8 @@ class CorridorView:
 
     def __init__(self, screen: pygame.Surface):
         self._screen = screen
-        self._font_title = pygame.font.SysFont("segoeui,tahoma,arial", 18, bold=True)
-        self._font_tag = pygame.font.SysFont("segoeui,tahoma,arial", 13, bold=True)
+        self._font_title = load_pixel_font(16, bold=True)
+        self._font_tag = load_pixel_font(12, bold=True)
         self._scroll_dist = 0.0
         self._floor_offset = 0.0
 
@@ -113,6 +113,19 @@ class CorridorView:
                         self._dosen_frames.append(surf)
                     except Exception:
                         pass
+
+        # Load Mahasiswa NPC animated GIF (fallback to static mahasiswa.png)
+        self._mahasiswa_frames, self._mahasiswa_durations = self._load_gif_frames(assets_dir / "playerFr1.gif")
+        if not self._mahasiswa_frames:
+            mhs_path = assets_dir / "sprites" / "mahasiswa" / "mahasiswa.png"
+            if mhs_path.exists():
+                try:
+                    self._mahasiswa_frames = [pygame.image.load(str(mhs_path)).convert_alpha()]
+                    self._mahasiswa_durations = [0.2]
+                except Exception:
+                    pass
+        self._mahasiswa_anim_idx: int = 0
+        self._mahasiswa_anim_timer: float = 0.0
 
     @staticmethod
     def _load_gif_frames(gif_path: Path) -> Tuple[List[pygame.Surface], List[float]]:
@@ -428,6 +441,12 @@ class CorridorView:
         self._scroll_dist += player_speed * dt * 0.45
         self._floor_offset = self._scroll_dist % scroll_tex_h
         self._update_player_anim(progress, dt)
+        if dt > 0.0 and len(self._mahasiswa_frames) > 1:
+            self._mahasiswa_anim_timer += dt
+            dur = self._mahasiswa_durations[self._mahasiswa_anim_idx % len(self._mahasiswa_durations)]
+            if self._mahasiswa_anim_timer >= dur:
+                self._mahasiswa_anim_timer -= dur
+                self._mahasiswa_anim_idx = (self._mahasiswa_anim_idx + 1) % len(self._mahasiswa_frames)
 
         # 1. Ceiling / Back Wall (3D perspective ceiling + recessed lights)
         self._screen.fill((198, 210, 208))
@@ -614,6 +633,8 @@ class CorridorView:
         _, screen_h, center_x, horizon_y, bottom_y, w_horizon, w_bottom = self._get_geometry()
         scale_y = screen_h / 720.0
 
+        vis_lane = player.visual_lane
+
         # Near finish (>= 90%), player runs forward in 1/z perspective toward the open door
         if progress >= 90.0:
             finish_t = max(0.0, min(1.0, (progress - 90.0) / 10.0))
@@ -623,14 +644,21 @@ class CorridorView:
             t_pos = max(0.0, min(1.0, (feet_y - horizon_y) / max(1.0, bottom_y - horizon_y)))
             persp_t = max(0.28, 0.28 + 0.72 * t_pos)
             corridor_w = w_horizon + (w_bottom - w_horizon) * t_pos
-            lane_f = player.lane + (1.0 - player.lane) * ease_t
+            lane_f = vis_lane + (1.0 - vis_lane) * ease_t
             px = center_x + (lane_f - 1.0) * (corridor_w / 3.0)
             entry_alpha = int(255 * max(0.0, min(1.0, (100.0 - progress) / 2.0))) if progress >= 98.0 else 255
+            lean_deg = 0.0
+            hop_y = 0.0
         else:
             persp_t = 1.0
             feet_y = self._logical_to_screen_y(player.y)
-            px = self.get_lane_x(player.lane, player.y)
+            t_pos = max(0.0, min(1.0, (feet_y - horizon_y) / max(1.0, bottom_y - horizon_y)))
+            corridor_w = w_horizon + (w_bottom - w_horizon) * t_pos
+            px = center_x + (vis_lane - 1.0) * (corridor_w / 3.0)
             entry_alpha = 255
+            lane_diff = vis_lane - float(player.lane)
+            lean_deg = max(-7.0, min(7.0, lane_diff * 10.0))
+            hop_y = math.sin(min(1.0, abs(lane_diff)) * math.pi) * 5.0 * scale_y
 
         pw = int(player.width * scale_y * persp_t)
         ph = int(player.height * scale_y * persp_t)
@@ -658,8 +686,13 @@ class CorridorView:
 
             # playerRun/Start/Finish GIFs have ~20% transparent padding below the shoes
             bottom_pad = int(sh * 0.20)
-            blit_x = int(px - sw / 2)
-            blit_y = int(feet_yi - sh + bottom_pad)
+            if abs(lean_deg) > 0.4:
+                scaled = pygame.transform.rotate(scaled, lean_deg)
+                blit_x = int(px - scaled.get_width() / 2)
+                blit_y = int(feet_yi - scaled.get_height() + bottom_pad - hop_y)
+            else:
+                blit_x = int(px - sw / 2)
+                blit_y = int(feet_yi - sh + bottom_pad - hop_y)
             if entry_alpha < 255:
                 scaled.set_alpha(entry_alpha)
             self._screen.blit(scaled, (blit_x, blit_y))
@@ -694,11 +727,27 @@ class CorridorView:
         t_pos = max(0.0, min(1.0, (ny - horizon_y) / max(1.0, bottom_y - horizon_y)))
         t = 0.28 + 0.72 * t_pos
 
+        sprite = None
+        bottom_pad_ratio = 0.0
+        top_pad_ratio = 0.0
         if isinstance(npc, Professor) and self._dosen_frames:
-            frame_idx = npc.frame_index % len(self._dosen_frames)
-            sprite = self._dosen_frames[frame_idx]
+            sprite = self._dosen_frames[npc.frame_index % len(self._dosen_frames)]
             scaled_w = max(1, int(sprite.get_width() * t * scale_y))
             scaled_h = max(1, int(sprite.get_height() * t * scale_y))
+            bottom_pad_ratio = 0.03
+        elif isinstance(npc, Student) and self._mahasiswa_frames:
+            sprite = self._mahasiswa_frames[self._mahasiswa_anim_idx % len(self._mahasiswa_frames)]
+            if sprite.get_height() >= 190:
+                # 90x200 GIF has ~21.5% transparent bottom padding and ~7.5% top padding
+                scaled_h = max(1, int(195 * t * scale_y))
+                scaled_w = max(1, int(scaled_h * sprite.get_width() / max(1, sprite.get_height())))
+                bottom_pad_ratio = 0.215
+                top_pad_ratio = 0.075
+            else:
+                scaled_h = max(1, int(155 * t * scale_y))
+                scaled_w = max(1, int(scaled_h * sprite.get_width() / max(1, sprite.get_height())))
+
+        if sprite is not None:
             scaled = pygame.transform.scale(sprite, (scaled_w, scaled_h))
 
             shadow_h = max(3, int(10 * t * scale_y))
@@ -708,9 +757,9 @@ class CorridorView:
             self._screen.blit(shadow_surf, shadow_rect.topleft)
 
             blit_x = int(nx - scaled_w / 2)
-            blit_y = int(ny - scaled_h + int(scaled_h * 0.03))
+            blit_y = int(ny - scaled_h + int(scaled_h * bottom_pad_ratio))
             self._screen.blit(scaled, (blit_x, blit_y))
-            head_y = blit_y
+            head_y = blit_y + int(scaled_h * top_pad_ratio)
         else:
             w = max(8, int(npc.width * t * scale_y))
             h = max(16, int(npc.height * t * scale_y))

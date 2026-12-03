@@ -25,5 +25,5 @@ Urutan implementasi dari paling mudah ke paling sulit:
   - Target: `src/views/menu_view.py`, `src/core/game.py`
 - [x] **11. Ubah tampilan ruang kelas (finish line) jadi lebih realistic** _(fitur #6)_
   - Target: `assets/finish1.png`, `assets/finish2.png`, `src/views/corridor_view.py`
-- [ ] **12. Menambahkan asset mahasiswa** _(fitur #7)_
+- [x] **12. Menambahkan asset mahasiswa** _(fitur #7)_
   - Target: `assets/sprites/`, `src/models/npc.py`, `src/views/corridor_view.py`

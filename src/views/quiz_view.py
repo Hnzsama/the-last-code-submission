@@ -5,7 +5,7 @@ Displays question text, code snippets (for ngoding questions), options, and time
 
 import pygame
 from ..models.quiz import Question, QuestionType
-from ..palette import Palette
+from ..palette import Palette, load_pixel_font
 
 
 class QuizView:
@@ -15,10 +15,10 @@ class QuizView:
 
     def __init__(self, screen: pygame.Surface):
         self._screen = screen
-        self._font_header = pygame.font.SysFont("segoeui,tahoma,arial", 18, bold=True)
-        self._font_body = pygame.font.SysFont("segoeui,tahoma,arial", 16)
+        self._font_header = load_pixel_font(17, bold=True)
+        self._font_body = load_pixel_font(15)
         self._font_code = pygame.font.SysFont("consolas,couriernew,arial", 14)
-        self._font_hint = pygame.font.SysFont("segoeui,tahoma,arial", 13)
+        self._font_hint = load_pixel_font(13)
         self.option_rects: list[pygame.Rect] = []
 
     def draw_quiz_modal(
