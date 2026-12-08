@@ -712,7 +712,7 @@ class MenuView:
             (
                 "Kontrol & Gameplay",
                 [
-                    "[A / ◀] & [D / ▶] : Pindah jalur   |   [P] : Pause   |   [1-4] : Jawab Kuis",
+                    "[A / < ] & [D / > ] : Pindah jalur   |   [P] : Pause   |   [1-4] : Jawab Kuis",
                     "Mahasiswa : Kuis Dasar (+8s deadline & +100 skor jika benar)",
                     "Dosen     : Kuis Lanjutan (+150 skor jika benar)",
                     "Penalti   : Jawaban salah atau waktu habis = Game Over!",

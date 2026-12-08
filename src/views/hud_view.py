@@ -45,6 +45,8 @@ class HUDView:
         ai_online: bool,
         ai_model: str,
         fps: float,
+        level: int = 1,
+        max_level: int = 10,
     ) -> None:
         """Draws top status dashboard and progress bar."""
         screen_w = self._screen.get_width()
@@ -87,10 +89,20 @@ class HUDView:
         bar_x = (screen_w - bar_w) // 2
         bar_y = 39
 
-        # Label above progress bar
+        # Stage/Level badge + Label above progress bar
+        stage_surf = self._font_hint.render(f"STAGE {level}/{max_level}", True, Palette.CREAM_GOLD)
+        badge_w = stage_surf.get_width() + 14
+        badge_h = 20
         prog_text = f"MENUJU RUANG DOSEN: {int(progress)}%"
         prog_surf = self._font_title.render(prog_text, True, Palette.SKY_WHITE)
-        self._screen.blit(prog_surf, prog_surf.get_rect(midtop=(screen_w // 2, 12)))
+        gap = 10
+        total_top_w = badge_w + gap + prog_surf.get_width()
+        top_x = (screen_w - total_top_w) // 2
+        badge_rect = pygame.Rect(top_x, 10, badge_w, badge_h)
+        pygame.draw.rect(self._screen, Palette.DEEP_NIGHT, badge_rect)
+        pygame.draw.rect(self._screen, Palette.STEEL_LIGHT, badge_rect, width=1)
+        self._screen.blit(stage_surf, stage_surf.get_rect(center=badge_rect.center))
+        self._screen.blit(prog_surf, (badge_rect.right + gap, 12))
 
         # Progress bar container (crisp pixel bevel)
         pygame.draw.rect(self._screen, Palette.DEEP_NIGHT, (bar_x, bar_y, bar_w, bar_h))

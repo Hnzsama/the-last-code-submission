@@ -819,6 +819,8 @@ class Game:
                 ai_online=self._ai_online,
                 ai_model=getattr(self._ai_service, "model_name", "AI"),
                 fps=self._clock.get_fps(),
+                level=self._current_level,
+                max_level=self._save_manager.MAX_LEVEL,
             )
 
             # Overlay: Quiz Modal
