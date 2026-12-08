@@ -7,6 +7,7 @@ Demonstrates:
 """
 
 from abc import ABC, abstractmethod
+import random
 
 
 class NPC(ABC):
@@ -88,7 +89,7 @@ class Student(NPC):
     Memberikan kuis kategori 'dasar' (Algoritma, Pemrograman Dasar, Teori OOP).
     """
 
-    def __init__(self, lane: int, y: float, speed: float = 200.0):
+    def __init__(self, lane: int, y: float, speed: float = 200.0, variant: int | None = None):
         super().__init__(
             lane=lane,
             y=y,
@@ -97,6 +98,7 @@ class Student(NPC):
             role="Mahasiswa Informatika",
             color=(100, 180, 255),  # Light Blue
         )
+        self.variant: int = variant if variant is not None else random.randint(0, 1)
 
     def interact(self, quiz_manager):
         """
@@ -113,7 +115,7 @@ class Professor(NPC):
     Dilengkapi animasi gesture sprite 8 frame.
     """
 
-    def __init__(self, lane: int, y: float, speed: float = 180.0):
+    def __init__(self, lane: int, y: float, speed: float = 180.0, variant: int | None = None):
         super().__init__(
             lane=lane,
             y=y,
@@ -122,6 +124,7 @@ class Professor(NPC):
             role="Dosen Penguji",
             color=(255, 170, 60),  # Amber / Gold
         )
+        self.variant: int = variant if variant is not None else random.randint(0, 1)
         self._width: int = 54
         self._height: int = 68
         self._frame_index: int = 0

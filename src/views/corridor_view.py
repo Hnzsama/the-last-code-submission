@@ -101,31 +101,41 @@ class CorridorView:
         self._player_anim_idx: int = 0
         self._player_anim_timer: float = 0.0
 
-        # Load Dosen gesture sprite frames
-        self._dosen_frames = []
-        dosen_dir = assets_dir / "sprites" / "dosen"
-        if dosen_dir.exists():
-            for i in range(8):
-                f_path = dosen_dir / f"frame_{i}.png"
-                if f_path.exists():
-                    try:
-                        surf = pygame.image.load(str(f_path)).convert_alpha()
-                        self._dosen_frames.append(surf)
-                    except Exception:
-                        pass
+        # Load Dosen animated GIFs (Lecture1.gif & Lecture2.gif, fallback to static frames)
+        self._lecture_anims: List[Tuple[List[pygame.Surface], List[float]]] = []
+        for fname in ("Lecture1.gif", "Lecture2.gif"):
+            frames, durs = self._load_gif_frames(assets_dir / fname)
+            if frames:
+                self._lecture_anims.append((frames, durs))
+        self._lecture_anim_state: List[List[float]] = [[0, 0.0] for _ in self._lecture_anims]
 
-        # Load Mahasiswa NPC animated GIF (fallback to static mahasiswa.png)
-        self._mahasiswa_frames, self._mahasiswa_durations = self._load_gif_frames(assets_dir / "playerFr1.gif")
-        if not self._mahasiswa_frames:
+        self._dosen_frames = []
+        if not self._lecture_anims:
+            dosen_dir = assets_dir / "sprites" / "dosen"
+            if dosen_dir.exists():
+                for i in range(8):
+                    f_path = dosen_dir / f"frame_{i}.png"
+                    if f_path.exists():
+                        try:
+                            surf = pygame.image.load(str(f_path)).convert_alpha()
+                            self._dosen_frames.append(surf)
+                        except Exception:
+                            pass
+
+        # Load Mahasiswa NPC animated GIFs (playerFr1.gif & playerFr2.gif, fallback to mahasiswa.png)
+        self._student_anims: List[Tuple[List[pygame.Surface], List[float]]] = []
+        for fname in ("playerFr1.gif", "playerFr2.gif"):
+            frames, durs = self._load_gif_frames(assets_dir / fname)
+            if frames:
+                self._student_anims.append((frames, durs))
+        if not self._student_anims:
             mhs_path = assets_dir / "sprites" / "mahasiswa" / "mahasiswa.png"
             if mhs_path.exists():
                 try:
-                    self._mahasiswa_frames = [pygame.image.load(str(mhs_path)).convert_alpha()]
-                    self._mahasiswa_durations = [0.2]
+                    self._student_anims.append(([pygame.image.load(str(mhs_path)).convert_alpha()], [0.2]))
                 except Exception:
                     pass
-        self._mahasiswa_anim_idx: int = 0
-        self._mahasiswa_anim_timer: float = 0.0
+        self._student_anim_state: List[List[float]] = [[0, 0.0] for _ in self._student_anims]
 
     @staticmethod
     def _load_gif_frames(gif_path: Path) -> Tuple[List[pygame.Surface], List[float]]:
@@ -441,12 +451,18 @@ class CorridorView:
         self._scroll_dist += player_speed * dt * 0.45
         self._floor_offset = self._scroll_dist % scroll_tex_h
         self._update_player_anim(progress, dt)
-        if dt > 0.0 and len(self._mahasiswa_frames) > 1:
-            self._mahasiswa_anim_timer += dt
-            dur = self._mahasiswa_durations[self._mahasiswa_anim_idx % len(self._mahasiswa_durations)]
-            if self._mahasiswa_anim_timer >= dur:
-                self._mahasiswa_anim_timer -= dur
-                self._mahasiswa_anim_idx = (self._mahasiswa_anim_idx + 1) % len(self._mahasiswa_frames)
+        if dt > 0.0:
+            for anims, states in (
+                (self._lecture_anims, self._lecture_anim_state),
+                (self._student_anims, self._student_anim_state),
+            ):
+                for (frames, durs), st in zip(anims, states):
+                    if len(frames) > 1:
+                        st[1] += dt
+                        dur = durs[int(st[0]) % len(durs)]
+                        if st[1] >= dur:
+                            st[1] -= dur
+                            st[0] = (int(st[0]) + 1) % len(frames)
 
         # 1. Ceiling / Back Wall (3D perspective ceiling + recessed lights)
         self._screen.fill((198, 210, 208))
@@ -730,19 +746,30 @@ class CorridorView:
         sprite = None
         bottom_pad_ratio = 0.0
         top_pad_ratio = 0.0
-        if isinstance(npc, Professor) and self._dosen_frames:
+        if isinstance(npc, Professor) and self._lecture_anims:
+            v_idx = getattr(npc, "variant", 0) % len(self._lecture_anims)
+            frames, _ = self._lecture_anims[v_idx]
+            frame_idx = int(self._lecture_anim_state[v_idx][0]) % len(frames)
+            sprite = frames[frame_idx]
+            scaled_h = max(1, int(198 * t * scale_y))
+            scaled_w = max(1, int(scaled_h * sprite.get_width() / max(1, sprite.get_height())))
+            bottom_pad_ratio = 0.195
+            top_pad_ratio = 0.11
+        elif isinstance(npc, Professor) and self._dosen_frames:
             sprite = self._dosen_frames[npc.frame_index % len(self._dosen_frames)]
             scaled_w = max(1, int(sprite.get_width() * t * scale_y))
             scaled_h = max(1, int(sprite.get_height() * t * scale_y))
             bottom_pad_ratio = 0.03
-        elif isinstance(npc, Student) and self._mahasiswa_frames:
-            sprite = self._mahasiswa_frames[self._mahasiswa_anim_idx % len(self._mahasiswa_frames)]
+        elif isinstance(npc, Student) and self._student_anims:
+            v_idx = getattr(npc, "variant", 0) % len(self._student_anims)
+            frames, _ = self._student_anims[v_idx]
+            frame_idx = int(self._student_anim_state[v_idx][0]) % len(frames)
+            sprite = frames[frame_idx]
             if sprite.get_height() >= 190:
-                # 90x200 GIF has ~21.5% transparent bottom padding and ~7.5% top padding
                 scaled_h = max(1, int(195 * t * scale_y))
                 scaled_w = max(1, int(scaled_h * sprite.get_width() / max(1, sprite.get_height())))
                 bottom_pad_ratio = 0.215
-                top_pad_ratio = 0.075
+                top_pad_ratio = 0.19 if v_idx == 1 else 0.075
             else:
                 scaled_h = max(1, int(155 * t * scale_y))
                 scaled_w = max(1, int(scaled_h * sprite.get_width() / max(1, sprite.get_height())))

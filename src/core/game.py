@@ -12,6 +12,7 @@ Directly implements the UML Class Diagram:
 
 from pathlib import Path
 import ctypes
+import os
 import random
 import sys
 import threading
@@ -63,7 +64,11 @@ class Game:
         # Load SaveManager early so display/audio settings apply on startup
         self._save_manager = SaveManager(Path(__file__).resolve().parent.parent.parent / "save_data.json")
         saved_settings = self._save_manager.settings
-        self._fullscreen: bool = bool(saved_settings.get("fullscreen", False))
+        self._display_modes = ["windowed", "fullscreen", "borderless"]
+        saved_mode = saved_settings.get("display_mode")
+        if saved_mode not in self._display_modes:
+            saved_mode = "fullscreen" if saved_settings.get("fullscreen", False) else "windowed"
+        self._display_mode_idx: int = self._display_modes.index(saved_mode)
         self._resolution_options = [(1024, 720), (1280, 720), (1600, 900), (1920, 1080)]
         saved_res = tuple(saved_settings.get("resolution", [SCREEN_WIDTH, SCREEN_HEIGHT]))
         self._resolution_idx: int = (
@@ -119,6 +124,7 @@ class Game:
         self._quiz_hovered_index: int = -1
         self._end_buttons: dict[str, pygame.Rect] = {}
         self._end_hovered_key: Optional[str] = None
+        self._end_close_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
 
         self._ai_enabled: bool = bool(saved_settings.get("ai_enabled", AI_ENABLED))
         if not self._ai_enabled:
@@ -129,6 +135,34 @@ class Game:
         self._font_title = load_pixel_font(32, bold=True)
         self._font_sub = load_pixel_font(18)
         self._font_body = load_pixel_font(15)
+
+        # End-scene 3-panel comic assets (sceneWin.png & sceneLose.png) + slide/fade state
+        assets_dir = Path(__file__).resolve().parent.parent.parent / "assets"
+        self._end_panel_specs = [
+            (0, 0, 760, 1080, -1),     # 1. Left (from LEFT)
+            (840, 0, 1080, 360, 1),    # 2. Top-Right (from RIGHT)
+            (840, 440, 1080, 640, 1),  # 3. Bottom-Right (from RIGHT)
+        ]
+        self._end_panels_raw: dict[str, list[pygame.Surface]] = {}
+        self._end_panels_scaled: dict[str, list[tuple[pygame.Surface, pygame.Rect, int]]] = {}
+        self._end_scenes_size: tuple[int, int] = (0, 0)
+        self._end_anim_elapsed: float = 0.0
+        self._end_anim_state: Optional[GameState] = None
+        end_win_path = assets_dir / "ui" / "end_window.png"
+        self._end_win_raw = pygame.image.load(str(end_win_path)).convert_alpha() if end_win_path.exists() else None
+        self._end_win_scaled: Optional[pygame.Surface] = None
+        self._end_win_size: tuple[int, int] = (0, 0)
+        for key, fname in (("win", "sceneWin.png"), ("lose", "sceneLose.png")):
+            p = assets_dir / fname
+            if p.exists():
+                try:
+                    full = pygame.image.load(str(p)).convert_alpha()
+                    self._end_panels_raw[key] = [
+                        full.subsurface(pygame.Rect(x, y, pw, ph)).copy()
+                        for x, y, pw, ph, _ in self._end_panel_specs
+                    ]
+                except Exception:
+                    pass
 
         # Spawning timers
         self._spawn_timer: float = 0.0
@@ -173,6 +207,8 @@ class Game:
         self.__progress = 0.0
         self._spawn_timer = 0.0
         self._game_over_reason = ""
+        self._end_anim_elapsed = 0.0
+        self._end_anim_state = None
         self._corridor_view.reset_player_anim()
         self.quiz_manager.DEFAULT_QUIZ_DURATION = float(max(10.0, 18.0 - (self._current_level - 1) * 0.8))
         self.state = GameState.PLAYING
@@ -220,8 +256,33 @@ class Game:
             self._running = False
 
     def _create_display_surface(self) -> pygame.Surface:
+        mode = self._display_modes[self._display_mode_idx]
+        if mode == "borderless":
+            os.environ["SDL_VIDEO_WINDOW_POS"] = "0,0"
+            sizes = pygame.display.get_desktop_sizes() if hasattr(pygame.display, "get_desktop_sizes") else []
+            if sizes and sizes[0][0] > 0 and sizes[0][1] > 0:
+                w, h = sizes[0]
+            else:
+                info = pygame.display.Info()
+                w = info.current_w if info.current_w > 0 else self._resolution_options[self._resolution_idx][0]
+                h = info.current_h if info.current_h > 0 else self._resolution_options[self._resolution_idx][1]
+            surface = pygame.display.set_mode((w, h), pygame.NOFRAME)
+            # SDL keeps the previous window position when recreating an existing window
+            hwnd = pygame.display.get_wm_info().get("window") if sys.platform == "win32" else None
+            if hwnd:
+                try:
+                    ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, w, h, 0x0024)
+                except Exception:
+                    pass
+            else:
+                try:
+                    pygame.Window.from_display_module().position = (0, 0)
+                except Exception:
+                    pass
+            return surface
+        os.environ.pop("SDL_VIDEO_WINDOW_POS", None)
         w, h = self._resolution_options[self._resolution_idx]
-        flags = pygame.FULLSCREEN if self._fullscreen else pygame.RESIZABLE
+        flags = pygame.FULLSCREEN if mode == "fullscreen" else pygame.RESIZABLE
         return pygame.display.set_mode((w, h), flags)
 
     def _sync_views_screen(self) -> None:
@@ -241,11 +302,13 @@ class Game:
             pygame.mixer.music.set_volume(vol)
 
     def _save_settings(self) -> None:
+        mode = self._display_modes[self._display_mode_idx]
         self._save_manager.update_settings(
             deadline_seconds=60,
             quiz_duration=15,
             ai_enabled=self._ai_enabled,
-            fullscreen=self._fullscreen,
+            fullscreen=(mode == "fullscreen"),
+            display_mode=mode,
             resolution=list(self._resolution_options[self._resolution_idx]),
             volume=self._volume_options[self._volume_idx],
         )
@@ -260,7 +323,8 @@ class Game:
             else:
                 self.quiz_manager._ai_service = None
         elif key == "fullscreen":
-            self._fullscreen = not self._fullscreen
+            delta = step if step != 0 else 1
+            self._display_mode_idx = (self._display_mode_idx + delta) % len(self._display_modes)
             self._apply_display_settings()
         elif key == "resolution":
             if step == 0:
@@ -327,7 +391,9 @@ class Game:
         elif self.state == GameState.QUIZ:
             hovering = any(rect.collidepoint(pos) for rect in self._quiz_view.option_rects)
         elif self.state in (GameState.GAME_OVER, GameState.WIN):
-            hovering = any(rect.collidepoint(pos) for rect in self._end_buttons.values())
+            hovering = self._end_close_rect.collidepoint(pos) or any(
+                rect.collidepoint(pos) for rect in self._end_buttons.values()
+            )
 
         try:
             pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hovering else pygame.SYSTEM_CURSOR_ARROW)
@@ -341,7 +407,7 @@ class Game:
                 self._running = False
                 return
 
-            if event.type == pygame.VIDEORESIZE and not self._fullscreen:
+            if event.type == pygame.VIDEORESIZE and self._display_modes[self._display_mode_idx] == "windowed":
                 self._screen = pygame.display.set_mode((event.w, event.h), pygame.RESIZABLE)
                 self._sync_views_screen()
 
@@ -447,6 +513,9 @@ class Game:
                             self._submit_quiz_choice(idx)
                             break
                 elif self.state in (GameState.GAME_OVER, GameState.WIN):
+                    if self._end_close_rect.collidepoint(event.pos):
+                        self.state = GameState.MENU
+                        continue
                     for key, rect in self._end_buttons.items():
                         if rect.collidepoint(event.pos):
                             if key == "next" and self.state == GameState.WIN and self._current_level < 10:
@@ -662,6 +731,13 @@ class Game:
                 self._game_over_reason = "Waktu menjawab kuis habis! Dosen meninggalkan ruangan."
                 self.state = GameState.GAME_OVER
 
+        elif self.state in (GameState.GAME_OVER, GameState.WIN):
+            if self._end_anim_state != self.state:
+                self._end_anim_state = self.state
+                self._end_anim_elapsed = 0.0
+            else:
+                self._end_anim_elapsed += dt
+
     def _spawn_corridor_item(self) -> None:
         """Spawns an NPC or PowerUp at a random lane near the horizon."""
         lane = random.randint(0, 2)
@@ -785,7 +861,7 @@ class Game:
                 selected_index=self._settings_selected_index,
                 ai_enabled=self._ai_enabled,
                 ai_online=self._ai_online,
-                fullscreen=self._fullscreen,
+                display_mode=self._display_modes[self._display_mode_idx],
                 resolution=self._resolution_options[self._resolution_idx],
                 volume=self._volume_options[self._volume_idx],
                 res_dropdown_open=self._res_dropdown_open,
@@ -884,8 +960,25 @@ class Game:
         c_surf = self._font_sub.render("Tekan [ P ] atau [ SPACE ] untuk Melanjutkan", True, (255, 255, 255))
         self._screen.blit(c_surf, c_surf.get_rect(center=(w // 2, h // 2 + 30)))
 
+    def _ensure_end_panels_scaled(self, w: int, h: int) -> None:
+        if (w, h) == self._end_scenes_size:
+            return
+        self._end_scenes_size = (w, h)
+        self._end_panels_scaled.clear()
+        sx, sy = w / 1920.0, h / 1080.0
+        for key, raw_list in self._end_panels_raw.items():
+            scaled_list = []
+            for raw_surf, (px, py, pw, ph, direction) in zip(raw_list, self._end_panel_specs):
+                tx = int(round(px * sx))
+                ty = int(round(py * sy))
+                tw = max(1, int(round(pw * sx)))
+                th = max(1, int(round(ph * sy)))
+                scaled_list.append((pygame.transform.smoothscale(raw_surf, (tw, th)), pygame.Rect(tx, ty, tw, th), direction))
+            self._end_panels_scaled[key] = scaled_list
+
     def _draw_end_card(
         self,
+        scene_key: str,
         header_label: str,
         title_text: str,
         subtitle_text: str,
@@ -896,60 +989,101 @@ class Game:
         subtitle_color: tuple,
     ) -> None:
         w, h = self._screen.get_width(), self._screen.get_height()
-        self._screen.fill(Palette.DEEP_NIGHT)
+        self._screen.fill((0, 0, 0))
+        self._ensure_end_panels_scaled(w, h)
 
-        card_w = min(int(w * 0.78), 680)
-        card_h = min(int(h * 0.64), 380)
-        cx, cy = (w - card_w) // 2, (h - card_h) // 2
+        slide_dur = 0.55
+        step_interval = 0.75
+        fade_start = 2 * step_interval + slide_dur
+        fade_dur = 0.55
+        elapsed = self._end_anim_elapsed
 
-        # Retro OS window shadow & frame
-        pygame.draw.rect(self._screen, Palette.TEAL_OUTLINE, (cx + 6, cy + 6, card_w, card_h))
-        pygame.draw.rect(self._screen, Palette.NAVY_DARK, (cx, cy, card_w, card_h))
-        pygame.draw.rect(self._screen, Palette.STEEL_LIGHT, (cx, cy, card_w, card_h), width=2)
+        panels = self._end_panels_scaled.get(scene_key, [])
+        for idx, (surf, target_rect, direction) in enumerate(panels):
+            t_panel = elapsed - idx * step_interval
+            if t_panel < 0.0:
+                continue
+            raw_t = min(1.0, t_panel / slide_dur)
+            eased = 1.0 - (1.0 - raw_t) ** 3
+            offset_dist = (w + target_rect.width) * (1.0 - eased) * direction
+            self._screen.blit(surf, (int(target_rect.x + offset_dist), target_rect.y))
 
-        # Titlebar
-        bar_h = 36
-        pygame.draw.rect(self._screen, header_color, (cx + 2, cy + 2, card_w - 4, bar_h))
-        bar_surf = self._font_body.render(header_label, True, Palette.PURE_WHITE)
-        self._screen.blit(bar_surf, bar_surf.get_rect(midleft=(cx + 14, cy + 2 + bar_h // 2)))
-
-        # Content
-        title_surf = self._font_title.render(title_text, True, title_color)
-        self._screen.blit(title_surf, title_surf.get_rect(center=(w // 2, cy + 104)))
-
-        sub_surf = self._font_sub.render(subtitle_text, True, subtitle_color)
-        self._screen.blit(sub_surf, sub_surf.get_rect(center=(w // 2, cy + 158)))
-
-        stats_box = pygame.Rect(cx + 48, cy + 194, card_w - 96, 44)
-        pygame.draw.rect(self._screen, Palette.TEAL_DARK, stats_box)
-        pygame.draw.rect(self._screen, Palette.SLATE_FRAME, stats_box, width=1)
-        stats_surf = self._font_sub.render(stats_text, True, Palette.CREAM_GOLD)
-        self._screen.blit(stats_surf, stats_surf.get_rect(center=stats_box.center))
-
-        # Action buttons row
+        # Fade in the retro OS end_window card after the 3 panels finish sliding
         self._end_buttons.clear()
+        self._end_close_rect = pygame.Rect(0, 0, 0, 0)
+        if elapsed < fade_start:
+            return
+        fade_t = min(1.0, (elapsed - fade_start) / fade_dur)
+        fade_alpha = int(255 * fade_t)
+
+        card_w = min(int(w * 0.72), 680)
+        card_h = 220
+        cx = (w - card_w) // 2
+        cy = h - card_h - 24
+        titlebar_h = int(card_h * 0.125)
+
+        card_surf = pygame.Surface((card_w, card_h), pygame.SRCALPHA)
+        if self._end_win_raw is not None:
+            if self._end_win_size != (card_w, card_h):
+                self._end_win_scaled = pygame.transform.scale(self._end_win_raw, (card_w, card_h))
+                self._end_win_size = (card_w, card_h)
+            card_surf.blit(self._end_win_scaled, (0, 0))
+        else:
+            card_surf.fill((*Palette.PANEL_BODY, 205))
+            pygame.draw.rect(card_surf, Palette.STEEL_BLUE, (0, 0, card_w, titlebar_h))
+            pygame.draw.rect(card_surf, Palette.BTN_BORDER, (0, 0, card_w, card_h), width=2)
+
+        self._end_close_rect = pygame.Rect(cx + card_w - 40, cy, 40, titlebar_h)
+        bar_surf = self._font_body.render(f"{header_label}  -  {title_text}", True, (242, 248, 252))
+        card_surf.blit(bar_surf, bar_surf.get_rect(midleft=(12, titlebar_h // 2)))
+
+        sub_color = (24, 118, 66) if scene_key == "win" else (168, 42, 52)
+        sub_surf = self._font_sub.render(subtitle_text, True, sub_color)
+        card_surf.blit(sub_surf, sub_surf.get_rect(center=(card_w // 2, titlebar_h + 36)))
+
+        stats_surf = self._font_body.render(stats_text, True, Palette.NAVY_DARK)
+        card_surf.blit(stats_surf, stats_surf.get_rect(center=(card_w // 2, titlebar_h + 70)))
+
+        # Retro OS pixel-bevel action buttons matching MENU.EXE / LEVEL.EXE / SETTINGS.EXE
         btn_gap = 14
         btn_h = 40
-        btn_w = min(195, (card_w - 72 - btn_gap * (len(buttons) - 1)) // max(1, len(buttons)))
+        btn_w = min(200, (card_w - 72 - btn_gap * (len(buttons) - 1)) // max(1, len(buttons)))
         total_w = len(buttons) * btn_w + (len(buttons) - 1) * btn_gap
-        start_x = w // 2 - total_w // 2
-        btn_y = cy + card_h - 68
+        start_x = card_w // 2 - total_w // 2
+        btn_y = card_h - 60
+        b = 2
 
         for idx, (key, label) in enumerate(buttons):
-            rect = pygame.Rect(start_x + idx * (btn_w + btn_gap), btn_y, btn_w, btn_h)
-            self._end_buttons[key] = rect
+            lr = pygame.Rect(start_x + idx * (btn_w + btn_gap), btn_y, btn_w, btn_h)
+            self._end_buttons[key] = pygame.Rect(cx + lr.x, cy + lr.y, btn_w, btn_h)
             is_hov = (key == self._end_hovered_key)
             is_primary = (key == "next")
-            bg = Palette.BTN_ACTIVE_BG if (is_hov or is_primary) else Palette.SLATE_DARK
-            border = Palette.GOLD_ACCENT if is_hov else (header_color if is_primary else Palette.STEEL_LIGHT)
-            txt_col = Palette.CREAM_GOLD if (is_hov or is_primary) else Palette.MINT_WHITE
-            pygame.draw.rect(self._screen, bg, rect)
-            pygame.draw.rect(self._screen, border, rect, width=2 if is_hov else 1)
-            lbl_surf = self._font_body.render(label, True, txt_col)
-            self._screen.blit(lbl_surf, lbl_surf.get_rect(center=rect.center))
+
+            pygame.draw.rect(card_surf, Palette.BTN_DROP_SHADOW, lr.move(b, b))
+            pygame.draw.rect(card_surf, Palette.BTN_BG, lr)
+            pygame.draw.line(card_surf, Palette.BTN_HIGHLIGHT, (lr.left, lr.top), (lr.right - 1, lr.top), b)
+            pygame.draw.line(card_surf, Palette.BTN_HIGHLIGHT, (lr.left, lr.top), (lr.left, lr.bottom - 1), b)
+            pygame.draw.line(card_surf, Palette.BTN_SHADOW, (lr.left, lr.bottom - b), (lr.right - 1, lr.bottom - b), b)
+            pygame.draw.line(card_surf, Palette.BTN_SHADOW, (lr.right - b, lr.top), (lr.right - b, lr.bottom - 1), b)
+
+            if is_hov or is_primary:
+                ov = pygame.Surface(lr.size, pygame.SRCALPHA)
+                ov.fill((76, 127, 163, 70 if is_hov else 40))
+                card_surf.blit(ov, lr.topleft)
+            if is_primary:
+                pygame.draw.rect(card_surf, Palette.WIN_ACCENT, (lr.left + b, lr.top + b, 4, lr.height - 2 * b))
+
+            pygame.draw.rect(card_surf, Palette.STEEL_BLUE if (is_hov or is_primary) else Palette.BTN_BORDER, lr, width=b if is_hov else 1)
+            lbl_surf = self._font_body.render(label, True, Palette.NAVY_DARK if (is_hov or is_primary) else Palette.BTN_TEXT)
+            card_surf.blit(lbl_surf, lbl_surf.get_rect(center=lr.center))
+
+        if fade_alpha < 255:
+            card_surf.set_alpha(fade_alpha)
+        self._screen.blit(card_surf, (cx, cy))
 
     def _draw_game_over_screen(self) -> None:
         self._draw_end_card(
+            scene_key="lose",
             header_label="SUBMISSION_FAILED.EXE",
             title_text="GAME OVER",
             subtitle_text=self._game_over_reason,
@@ -973,6 +1107,7 @@ class Game:
             buttons = [("retry", "Main Lagi [R]"), ("menu", "Menu [M]")]
 
         self._draw_end_card(
+            scene_key="win",
             header_label="SUBMISSION_OK.EXE",
             title_text="TUGAS DIKUMPULKAN!",
             subtitle_text=sub,

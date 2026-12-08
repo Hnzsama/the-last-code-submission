@@ -479,7 +479,7 @@ class MenuView:
         selected_index: int,
         ai_enabled: bool,
         ai_online: bool,
-        fullscreen: bool = False,
+        display_mode: str = "windowed",
         resolution: Tuple[int, int] = (1024, 720),
         volume: int = 80,
         res_dropdown_open: bool = False,
@@ -518,7 +518,7 @@ class MenuView:
         res_label = f"{resolution[0]}x{resolution[1]}"
         rows = [
             ("ai_toggle", f"AI Quiz (Ollama) [{'Online' if ai_online else 'Offline'}]"),
-            ("fullscreen", "Fullscreen"),
+            ("fullscreen", "Mode Layar"),
             ("resolution", "Resolusi"),
             ("volume", "Volume Audio"),
             ("back", "Kembali ke Menu"),
@@ -575,10 +575,10 @@ class MenuView:
             self._screen.blit(lbl, lbl.get_rect(midleft=(rect.left + pad_x, rect.centery)))
 
             # Right-aligned retro OS control per setting type
-            if key in ("ai_toggle", "fullscreen"):
-                is_on = ai_enabled if key == "ai_toggle" else fullscreen
-                val_text = ("ON" if key == "fullscreen" else "AKTIF") if is_on else ("OFF" if key == "fullscreen" else "NONAKTIF")
-                pill_w = int(86 * max(1.0, scale_y))
+            if key == "ai_toggle":
+                is_on = ai_enabled
+                val_text = "AKTIF" if is_on else "NONAKTIF"
+                pill_w = int(96 * max(1.0, scale_y))
                 pill_h = max(22, row_h - int(16 * scale_y))
                 pill_rect = pygame.Rect(rect.right - pad_x - pill_w, rect.centery - pill_h // 2, pill_w, pill_h)
                 pill_bg = Palette.WIN_ACCENT if is_on else (178, 192, 204)
@@ -586,6 +586,24 @@ class MenuView:
                 pygame.draw.rect(self._screen, pill_bg, pill_rect)
                 pygame.draw.rect(self._screen, pill_border, pill_rect, width=1)
                 val_surf = self._font_small.render(val_text, True, Palette.PURE_WHITE if is_on else (72, 90, 108))
+                self._screen.blit(val_surf, val_surf.get_rect(center=pill_rect.center))
+
+            elif key == "fullscreen":
+                mode_labels = {
+                    "windowed": "WINDOWED",
+                    "fullscreen": "FULLSCREEN",
+                    "borderless": "BORDERLESS",
+                }
+                val_text = mode_labels.get(display_mode, "WINDOWED")
+                is_active = display_mode != "windowed"
+                pill_w = int(124 * max(1.0, scale_y))
+                pill_h = max(22, row_h - int(16 * scale_y))
+                pill_rect = pygame.Rect(rect.right - pad_x - pill_w, rect.centery - pill_h // 2, pill_w, pill_h)
+                pill_bg = Palette.WIN_ACCENT if is_active else (178, 192, 204)
+                pill_border = Palette.TEAL_OUTLINE if is_active else Palette.BTN_BORDER
+                pygame.draw.rect(self._screen, pill_bg, pill_rect)
+                pygame.draw.rect(self._screen, pill_border, pill_rect, width=1)
+                val_surf = self._font_small.render(val_text, True, Palette.PURE_WHITE if is_active else (72, 90, 108))
                 self._screen.blit(val_surf, val_surf.get_rect(center=pill_rect.center))
 
             elif key == "resolution":
@@ -681,37 +699,39 @@ class MenuView:
         # Intro banner box
         pad_x = int(28 * scale_y)
         box_w = panel_w - 2 * pad_x
-        cur_y = py + titlebar_h + int(20 * scale_y)
+        cur_y = py + titlebar_h + int(16 * scale_y)
 
         sections = [
             (
                 "The Last Code Submissions",
                 [
                     "2D Forward Perspective Runner bertema kampus (Python & Pygame).",
-                    "Berlarilah menuju Ruang Dosen sebelum batas waktu deadline habis!",
+                    "Capai Ruang Dosen sebelum waktu deadline habis!",
                 ],
             ),
             (
                 "Kontrol & Gameplay",
                 [
-                    "[A / ◀] & [D / ▶] : Pindah jalur kiri / kanan   |   [P] : Pause",
-                    "Mahasiswa : Kuis Informatika (benar = +8s deadline & +100 skor)",
-                    "Dosen     : Kuis Informatika menantang (benar = +150 skor)",
-                    "Orb Hijau / Merah : SpeedUp & SlowDown sementara di lorong",
+                    "[A / ◀] & [D / ▶] : Pindah jalur   |   [P] : Pause   |   [1-4] : Jawab Kuis",
+                    "Mahasiswa : Kuis Dasar (+8s deadline & +100 skor jika benar)",
+                    "Dosen     : Kuis Lanjutan (+150 skor jika benar)",
+                    "Penalti   : Jawaban salah atau waktu habis = Game Over!",
+                    "Orb Hijau / Merah : SpeedBoost & SlowDown sementara (+25 skor)",
                 ],
             ),
             (
-                "Teknologi & Konsep PBO",
+                "Teknologi & Pengaturan",
                 [
-                    "Encapsulation, Inheritance, Polymorphism, & Abstraction (ABC)",
+                    "PBO: Encapsulation, Inheritance, Polymorphism, & Abstraction (ABC)",
                     f"AI Quiz Engine : Ollama ({ai_model}) + Offline Fallback",
+                    "Mode Layar : Windowed, Fullscreen, & Borderless (SETTINGS.EXE)",
                 ],
             ),
         ]
 
         b = max(1, int(scale_y))
         for heading, items in sections:
-            sec_h = int((34 + len(items) * 24) * scale_y)
+            sec_h = int((32 + len(items) * 21) * scale_y)
             sec_rect = pygame.Rect(px + pad_x, cur_y, box_w, sec_h)
             pygame.draw.rect(self._screen, Palette.BTN_BG, sec_rect)
             pygame.draw.line(self._screen, Palette.BTN_HIGHLIGHT, (sec_rect.left, sec_rect.top), (sec_rect.right - 1, sec_rect.top), b)
@@ -719,17 +739,18 @@ class MenuView:
             pygame.draw.rect(self._screen, Palette.BTN_BORDER, sec_rect, width=1)
 
             h_surf = self._font_sub.render(heading, True, Palette.COBALT_BLUE)
-            self._screen.blit(h_surf, (sec_rect.left + int(14 * scale_y), sec_rect.top + int(8 * scale_y)))
+            self._screen.blit(h_surf, (sec_rect.left + int(14 * scale_y), sec_rect.top + int(7 * scale_y)))
 
-            iy = sec_rect.top + int(34 * scale_y)
+            iy = sec_rect.top + int(31 * scale_y)
             for item in items:
                 i_surf = self._font_small.render(item, True, Palette.BTN_TEXT)
                 self._screen.blit(i_surf, (sec_rect.left + int(16 * scale_y), iy))
-                iy += int(22 * scale_y)
+                iy += int(20 * scale_y)
 
-            cur_y += sec_h + int(12 * scale_y)
+            cur_y += sec_h + int(10 * scale_y)
 
         # Centered Back button (consistent with LEVEL.EXE & SETTINGS.EXE)
         btn_w, btn_h = int(200 * scale_y), int(38 * scale_y)
-        self.back_rect = pygame.Rect(area_cx - btn_w // 2, py + panel_h - int(54 * scale_y), btn_w, btn_h)
-        self._draw_pixel_button(self.back_rect, "Kembali [ESC]", is_selected=False, scale=scale_y)
+        self.back_rect = pygame.Rect(area_cx - btn_w // 2, py + panel_h - int(52 * scale_y), btn_w, btn_h)
+        is_back_hover = self.back_rect.collidepoint(pygame.mouse.get_pos())
+        self._draw_pixel_button(self.back_rect, "Kembali [ESC]", is_selected=is_back_hover, scale=scale_y)
