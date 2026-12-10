@@ -54,3 +54,25 @@ save_data.json
 *.png
 !assets/**/*.png
 !assets/**/*.jpg
+
+# AI Agents, Plugins, Skills & Knowledge Graph
+.agents/
+.agent/
+_agents/
+_agent/
+.gemini/
+.claude/
+.codex/
+.cursor/
+.cursorrules
+.windsurf/
+.clinerules/
+.opencode/
+AGENTS.md
+GEMINI.md
+CLAUDE.md
+skills.json
+plugins.json
+graphify-out/
+anti-slop/
+.rtk/

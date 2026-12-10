@@ -11,6 +11,8 @@ Directly implements the UML Class Diagram:
 """
 
 from pathlib import Path
+import ctypes
+import os
 import random
 import sys
 import threading
@@ -18,11 +20,13 @@ from typing import List, Optional
 import pygame
 
 from .game_state import GameState
+from ..palette import Palette, load_pixel_font
 from ..models.player import Player
 from ..models.npc import NPC, Student, Professor
 from ..models.powerup import PowerUp, SpeedBoost, SlowDown
 from ..models.quiz import QuizManager, Question, QuestionType
 from ..services.ai_service import BaseAIService, OllamaAIService
+from ..services.audio_manager import AudioManager
 from ..services.save_manager import SaveManager
 from ..views.corridor_view import CorridorView
 from ..views.quiz_view import QuizView
@@ -49,11 +53,35 @@ class Game:
     TOTAL_DISTANCE_PX = 12000.0  # Distance to Lecturer's room
 
     def __init__(self):
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
         pygame.init()
         pygame.font.init()
         pygame.display.set_caption(WINDOW_TITLE)
 
-        self._screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.RESIZABLE)
+        # Load SaveManager early so display/audio settings apply on startup
+        self._save_manager = SaveManager(Path(__file__).resolve().parent.parent.parent / "save_data.json")
+        saved_settings = self._save_manager.settings
+        self._display_modes = ["windowed", "fullscreen", "borderless"]
+        saved_mode = saved_settings.get("display_mode")
+        if saved_mode not in self._display_modes:
+            saved_mode = "fullscreen" if saved_settings.get("fullscreen", False) else "borderless"
+        self._display_mode_idx: int = self._display_modes.index(saved_mode)
+        self._resolution_options = [(1024, 720), (1280, 720), (1600, 900), (1920, 1080)]
+        saved_res = tuple(saved_settings.get("resolution", [SCREEN_WIDTH, SCREEN_HEIGHT]))
+        self._resolution_idx: int = (
+            self._resolution_options.index(saved_res) if saved_res in self._resolution_options else 0
+        )
+        self._volume_options = list(range(0, 101, 10))
+        saved_vol = int(saved_settings.get("volume", 80))
+        self._volume_idx: int = (
+            self._volume_options.index(saved_vol) if saved_vol in self._volume_options else 8
+        )
+
+        self._screen = self._create_display_surface()
         self._clock = pygame.time.Clock()
         self._fps = FPS
         self._running = False
@@ -84,8 +112,7 @@ class Game:
         self._menu_view = MenuView(self._screen)
         self._intro_view = IntroView(self._screen)
 
-        # Menu, Progress & Settings State (via SaveManager)
-        self._save_manager = SaveManager(Path(__file__).resolve().parent.parent.parent / "save_data.json")
+        # Menu & Progress State (via SaveManager)
         self._menu_selected_index: int = 0
         self._selected_level: int = self._save_manager.last_played_level
         self._current_level: int = self._save_manager.last_played_level
@@ -93,30 +120,62 @@ class Game:
         self._unlocked_level: int = self._save_manager.unlocked_level
         self._intro_played: bool = self._save_manager.intro_played
         self._settings_selected_index: int = 0
-
-        saved_settings = self._save_manager.settings
-        self._deadline_options = [45, 60, 90]
-        dl_val = saved_settings.get("deadline_seconds", 60)
-        self._deadline_idx: int = self._deadline_options.index(dl_val) if dl_val in self._deadline_options else 1
-
-        self._quiz_duration_options = [15, 20, 30]
-        qd_val = saved_settings.get("quiz_duration", 15)
-        self._quiz_duration_idx: int = self._quiz_duration_options.index(qd_val) if qd_val in self._quiz_duration_options else 0
+        self._res_dropdown_open: bool = False
+        self._res_dropdown_hovered: int = -1
+        self._dragging_volume: bool = False
+        self._quiz_hovered_index: int = -1
+        self._end_buttons: dict[str, pygame.Rect] = {}
+        self._end_hovered_key: Optional[str] = None
+        self._end_close_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
 
         self._ai_enabled: bool = bool(saved_settings.get("ai_enabled", AI_ENABLED))
         if not self._ai_enabled:
             self.quiz_manager._ai_service = None
+        assets_dir = Path(__file__).resolve().parent.parent.parent / "assets"
+        self._audio = AudioManager(assets_dir, volume=self._volume_options[self._volume_idx] / 100.0)
+        self._last_audio_state: Optional[GameState] = None
+        self._apply_volume()
 
-        # Fonts for overlays
-        self._font_title = pygame.font.SysFont("sans-serif", 36, bold=True)
-        self._font_sub = pygame.font.SysFont("sans-serif", 20)
-        self._font_body = pygame.font.SysFont("sans-serif", 15)
+        # Fonts for overlays (pixel font)
+        self._font_title = load_pixel_font(32, bold=True)
+        self._font_sub = load_pixel_font(18)
+        self._font_body = load_pixel_font(15)
+
+        # End-scene 3-panel comic assets (sceneWin.png & sceneLose.png) + slide/fade state
+        self._end_panel_specs = [
+            (0, 0, 760, 1080, -1),     # 1. Left (from LEFT)
+            (840, 0, 1080, 360, 1),    # 2. Top-Right (from RIGHT)
+            (840, 440, 1080, 640, 1),  # 3. Bottom-Right (from RIGHT)
+        ]
+        self._end_panels_raw: dict[str, list[pygame.Surface]] = {}
+        self._end_panels_scaled: dict[str, list[tuple[pygame.Surface, pygame.Rect, int]]] = {}
+        self._end_scenes_size: tuple[int, int] = (0, 0)
+        self._end_anim_elapsed: float = 0.0
+        self._end_anim_state: Optional[GameState] = None
+        self._end_slide_sfx_idx: int = 0
+        self._intro_slide_sfx_idx: int = 0
+        end_win_path = assets_dir / "ui" / "end_window.png"
+        self._end_win_raw = pygame.image.load(str(end_win_path)).convert_alpha() if end_win_path.exists() else None
+        self._end_win_scaled: Optional[pygame.Surface] = None
+        self._end_win_size: tuple[int, int] = (0, 0)
+        for key, fname in (("win", "sceneWin.png"), ("lose", "sceneLose.png")):
+            p = assets_dir / fname
+            if p.exists():
+                try:
+                    full = pygame.image.load(str(p)).convert_alpha()
+                    self._end_panels_raw[key] = [
+                        full.subsurface(pygame.Rect(x, y, pw, ph)).copy()
+                        for x, y, pw, ph, _ in self._end_panel_specs
+                    ]
+                except Exception:
+                    pass
 
         # Spawning timers
         self._spawn_timer: float = 0.0
         self._last_dt: float = 0.016
         self._game_over_reason: str = ""
         self._current_interact_source: str = "Dosen / Mahasiswa"
+        self._current_interact_is_student: bool = False
 
         # AI Health Cache
         self._ai_online: bool = False
@@ -148,11 +207,17 @@ class Game:
         self._player = Player(initial_lane=1, base_speed=base_speed)
         self._npcs.clear()
         self._powerups.clear()
-        self.__remaining_time = float(self._deadline_options[self._deadline_idx])
+        base_travel_time = self.TOTAL_DISTANCE_PX / base_speed
+        margin_seconds = max(8.0, 16.0 - (self._current_level - 1) * 0.8)
+        self.__remaining_time = round(base_travel_time + margin_seconds, 1)
         self.__progress = 0.0
         self._spawn_timer = 0.0
         self._game_over_reason = ""
-        self.quiz_manager.DEFAULT_QUIZ_DURATION = float(self._quiz_duration_options[self._quiz_duration_idx])
+        self._end_anim_elapsed = 0.0
+        self._end_anim_state = None
+        self._end_slide_sfx_idx = 0
+        self._corridor_view.reset_player_anim()
+        self.quiz_manager.DEFAULT_QUIZ_DURATION = float(max(10.0, 18.0 - (self._current_level - 1) * 0.8))
         self.state = GameState.PLAYING
 
     # --- Core Loop Methods from UML ---
@@ -179,14 +244,13 @@ class Game:
 
     def _activate_menu_option(self, key: str) -> None:
         """Executes the selected Main Menu action."""
+        self._audio.play_sfx("confirm")
         if key == "start":
-            if not self._intro_played:
-                self._intro_played = True
-                self._save_manager.mark_intro_played()
-                self._intro_view.reset()
-                self.state = GameState.INTRO
-            else:
-                self.reset_game(level=1)
+            self._intro_played = True
+            self._save_manager.mark_intro_played()
+            self._intro_view.reset()
+            self._intro_slide_sfx_idx = 0
+            self.state = GameState.INTRO
         elif key == "continue":
             if not self._has_played:
                 return
@@ -200,29 +264,163 @@ class Game:
         elif key == "quit":
             self._running = False
 
-    def _activate_settings_option(self, key: str) -> None:
-        """Toggles or applies the selected Settings option."""
-        if key == "deadline":
-            self._deadline_idx = (self._deadline_idx + 1) % len(self._deadline_options)
-        elif key == "quiz_timer":
-            self._quiz_duration_idx = (self._quiz_duration_idx + 1) % len(self._quiz_duration_options)
-            self.quiz_manager.DEFAULT_QUIZ_DURATION = float(self._quiz_duration_options[self._quiz_duration_idx])
-        elif key == "ai_toggle":
+    def _create_display_surface(self) -> pygame.Surface:
+        mode = self._display_modes[self._display_mode_idx]
+        if mode == "borderless":
+            os.environ["SDL_VIDEO_WINDOW_POS"] = "0,0"
+            sizes = pygame.display.get_desktop_sizes() if hasattr(pygame.display, "get_desktop_sizes") else []
+            if sizes and sizes[0][0] > 0 and sizes[0][1] > 0:
+                w, h = sizes[0]
+            else:
+                info = pygame.display.Info()
+                w = info.current_w if info.current_w > 0 else self._resolution_options[self._resolution_idx][0]
+                h = info.current_h if info.current_h > 0 else self._resolution_options[self._resolution_idx][1]
+            surface = pygame.display.set_mode((w, h), pygame.NOFRAME)
+            # SDL keeps the previous window position when recreating an existing window
+            hwnd = pygame.display.get_wm_info().get("window") if sys.platform == "win32" else None
+            if hwnd:
+                try:
+                    ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, w, h, 0x0024)
+                except Exception:
+                    pass
+            else:
+                try:
+                    pygame.Window.from_display_module().position = (0, 0)
+                except Exception:
+                    pass
+            return surface
+        os.environ.pop("SDL_VIDEO_WINDOW_POS", None)
+        w, h = self._resolution_options[self._resolution_idx]
+        flags = pygame.FULLSCREEN if mode == "fullscreen" else pygame.RESIZABLE
+        return pygame.display.set_mode((w, h), flags)
+
+    def _sync_views_screen(self) -> None:
+        self._corridor_view._screen = self._screen
+        self._quiz_view._screen = self._screen
+        self._hud_view._screen = self._screen
+        self._menu_view._screen = self._screen
+        self._intro_view._screen = self._screen
+
+    def _apply_display_settings(self) -> None:
+        self._screen = self._create_display_surface()
+        self._sync_views_screen()
+
+    def _apply_volume(self) -> None:
+        vol = self._volume_options[self._volume_idx] / 100.0
+        self._audio.set_volume(vol)
+
+    def _set_volume_from_x(self, mouse_x: int) -> None:
+        sr = self._menu_view.volume_slider_rect
+        if sr.width <= 0:
+            return
+        ratio = max(0.0, min(1.0, (mouse_x - sr.left) / sr.width))
+        new_idx = round(ratio * (len(self._volume_options) - 1))
+        if new_idx != self._volume_idx:
+            self._volume_idx = new_idx
+            self._apply_volume()
+            self._audio.play_sfx("select")
+
+    def _save_settings(self) -> None:
+        mode = self._display_modes[self._display_mode_idx]
+        self._save_manager.update_settings(
+            deadline_seconds=60,
+            quiz_duration=15,
+            ai_enabled=self._ai_enabled,
+            fullscreen=(mode == "fullscreen"),
+            display_mode=mode,
+            resolution=list(self._resolution_options[self._resolution_idx]),
+            volume=self._volume_options[self._volume_idx],
+        )
+
+    def _activate_settings_option(self, key: str, step: int = 0) -> None:
+        """Toggles or steps the selected Settings option."""
+        if key == "ai_toggle":
             self._ai_enabled = not self._ai_enabled
             if self._ai_enabled:
                 self.quiz_manager._ai_service = self._ai_service
                 self._check_ai_connectivity()
             else:
                 self.quiz_manager._ai_service = None
+        elif key == "fullscreen":
+            delta = step if step != 0 else 1
+            self._display_mode_idx = (self._display_mode_idx + delta) % len(self._display_modes)
+            self._apply_display_settings()
+        elif key == "resolution":
+            if step == 0:
+                self._res_dropdown_open = not self._res_dropdown_open
+                return
+            self._resolution_idx = (self._resolution_idx + step) % len(self._resolution_options)
+            self._apply_display_settings()
+        elif key == "volume":
+            delta = step if step != 0 else 1
+            self._volume_idx = (self._volume_idx + delta) % len(self._volume_options)
+            self._apply_volume()
         elif key == "back":
+            self._audio.play_sfx("click")
+            self._res_dropdown_open = False
             self.state = GameState.MENU
             return
 
-        self._save_manager.update_settings(
-            deadline_seconds=self._deadline_options[self._deadline_idx],
-            quiz_duration=self._quiz_duration_options[self._quiz_duration_idx],
-            ai_enabled=self._ai_enabled,
-        )
+        self._audio.play_sfx("select")
+        self._save_settings()
+
+    def _submit_quiz_choice(self, choice: int) -> None:
+        """Evaluates quiz option index (0-3) and updates score/deadline/state."""
+        self._quiz_hovered_index = -1
+        is_correct = self.quiz_manager.check_answer(choice)
+        self._save_manager.record_quiz(is_correct)
+        if is_correct:
+            self._audio.play_sfx("reward")
+            if self._current_interact_is_student:
+                self.__remaining_time += 8.0
+                self._hud_view.trigger_deadline_bonus(8.0)
+                self._player.add_score(100)
+            else:
+                self._player.add_score(150)
+            self.state = GameState.PLAYING
+        else:
+            self._game_over_reason = "Jawaban kuis salah! Tugas gagal dikumpulkan tepat waktu."
+            self.state = GameState.GAME_OVER
+
+    def _update_mouse_cursor(self, pos: tuple) -> None:
+        """Sets hand cursor when hovering any clickable UI option, arrow otherwise."""
+        hovering = False
+        if self.state in (GameState.MENU, GameState.LEVEL_SELECT, GameState.SETTINGS, GameState.ABOUT):
+            for key, _ in self._menu_view.MENU_OPTIONS:
+                if key == "continue" and not self._has_played:
+                    continue
+                rect = self._menu_view.menu_rects.get(key)
+                if rect and rect.collidepoint(pos):
+                    hovering = True
+                    break
+        if not hovering and self.state == GameState.LEVEL_SELECT:
+            if self._menu_view.back_rect.collidepoint(pos) or self._menu_view.level_close_rect.collidepoint(pos):
+                hovering = True
+            else:
+                hovering = any(
+                    lvl <= self._unlocked_level and rect.collidepoint(pos)
+                    for lvl, rect in self._menu_view.level_rects.items()
+                )
+        elif not hovering and self.state == GameState.SETTINGS:
+            hovering = (
+                self._menu_view.settings_close_rect.collidepoint(pos)
+                or any(rect.collidepoint(pos) for rect in self._menu_view.settings_rects.values())
+            )
+            if not hovering and self._res_dropdown_open:
+                hovering = any(rect.collidepoint(pos) for rect in self._menu_view.resolution_dropdown_rects.values())
+        elif not hovering and self.state == GameState.ABOUT:
+            hovering = self._menu_view.back_rect.collidepoint(pos) or self._menu_view.about_close_rect.collidepoint(pos)
+        elif self.state == GameState.QUIZ:
+            hovering = any(rect.collidepoint(pos) for rect in self._quiz_view.option_rects)
+        elif self.state in (GameState.GAME_OVER, GameState.WIN):
+            hovering = self._end_close_rect.collidepoint(pos) or any(
+                rect.collidepoint(pos) for rect in self._end_buttons.values()
+            )
+
+        try:
+            pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hovering else pygame.SYSTEM_CURSOR_ARROW)
+        except pygame.error:
+            pass
 
     def handle_input(self) -> None:
         """Processes events based on current GameState."""
@@ -231,72 +429,148 @@ class Game:
                 self._running = False
                 return
 
-            if event.type == pygame.VIDEORESIZE:
+            if event.type == pygame.VIDEORESIZE and self._display_modes[self._display_mode_idx] == "windowed":
                 self._screen = pygame.display.set_mode((event.w, event.h), pygame.RESIZABLE)
-                self._corridor_view._screen = self._screen
-                self._quiz_view._screen = self._screen
-                self._hud_view._screen = self._screen
-                self._menu_view._screen = self._screen
-                self._intro_view._screen = self._screen
+                self._sync_views_screen()
 
             if event.type == pygame.MOUSEMOTION:
-                if self.state == GameState.MENU:
+                if self.state in (GameState.MENU, GameState.LEVEL_SELECT, GameState.SETTINGS, GameState.ABOUT):
                     for idx, (key, _) in enumerate(self._menu_view.MENU_OPTIONS):
                         if key == "continue" and not self._has_played:
                             continue
                         rect = self._menu_view.menu_rects.get(key)
                         if rect and rect.collidepoint(event.pos):
                             self._menu_selected_index = idx
-                elif self.state == GameState.LEVEL_SELECT:
+                if self.state == GameState.LEVEL_SELECT:
                     for lvl, rect in self._menu_view.level_rects.items():
                         if lvl <= self._unlocked_level and rect.collidepoint(event.pos):
                             self._selected_level = lvl
-                elif self.state == GameState.LEVEL_SELECT:
-                    if self._menu_view.back_rect.collidepoint(event.pos):
-                        self.state = GameState.MENU
-                    else:
-                        for lvl, rect in self._menu_view.level_rects.items():
-                            if lvl <= self._unlocked_level and rect.collidepoint(event.pos):
-                                self._selected_level = lvl
-                                self.reset_game(level=lvl)
-                                break
                 elif self.state == GameState.SETTINGS:
-                    for idx, key in enumerate(["deadline", "quiz_timer", "ai_toggle", "back"]):
-                        rect = self._menu_view.settings_rects.get(key)
-                        if rect and rect.collidepoint(event.pos):
-                            self._settings_selected_index = idx
+                    if self._dragging_volume:
+                        if event.buttons[0]:
+                            self._set_volume_from_x(event.pos[0])
+                        else:
+                            self._dragging_volume = False
+                            self._save_settings()
+                    self._res_dropdown_hovered = -1
+                    if self._res_dropdown_open:
+                        for idx, rect in self._menu_view.resolution_dropdown_rects.items():
+                            if rect.collidepoint(event.pos):
+                                self._res_dropdown_hovered = idx
+                                break
+                    if self._res_dropdown_hovered == -1:
+                        for idx, key in enumerate(self._menu_view.SETTINGS_KEYS):
+                            rect = self._menu_view.settings_rects.get(key)
+                            if rect and rect.collidepoint(event.pos):
+                                self._settings_selected_index = idx
+                elif self.state == GameState.QUIZ:
+                    self._quiz_hovered_index = -1
+                    for idx, rect in enumerate(self._quiz_view.option_rects):
+                        if rect.collidepoint(event.pos):
+                            self._quiz_hovered_index = idx
+                            break
+                elif self.state in (GameState.GAME_OVER, GameState.WIN):
+                    self._end_hovered_key = next(
+                        (k for k, r in self._end_buttons.items() if r.collidepoint(event.pos)),
+                        None,
+                    )
+                self._update_mouse_cursor(event.pos)
 
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if self.state == GameState.MENU:
+                clicked_menu = False
+                if self.state in (GameState.MENU, GameState.LEVEL_SELECT, GameState.SETTINGS, GameState.ABOUT):
                     for key, _ in self._menu_view.MENU_OPTIONS:
                         rect = self._menu_view.menu_rects.get(key)
                         if rect and rect.collidepoint(event.pos):
                             self._activate_menu_option(key)
+                            clicked_menu = True
                             break
+                if clicked_menu:
+                    pass
                 elif self.state == GameState.LEVEL_SELECT:
-                    for lvl, rect in self._menu_view.level_rects.items():
-                        if rect.collidepoint(event.pos):
-                            self._selected_level = lvl
-                elif self.state == GameState.LEVEL_SELECT:
-                    if self._menu_view.back_rect.collidepoint(event.pos):
+                    if self._menu_view.back_rect.collidepoint(event.pos) or self._menu_view.level_close_rect.collidepoint(event.pos):
+                        self._audio.play_sfx("click")
                         self.state = GameState.MENU
                     else:
                         for lvl, rect in self._menu_view.level_rects.items():
                             if lvl <= self._unlocked_level and rect.collidepoint(event.pos):
+                                self._audio.play_sfx("confirm")
                                 self._selected_level = lvl
                                 self.reset_game(level=lvl)
                                 break
                 elif self.state == GameState.SETTINGS:
-                    for key in ["deadline", "quiz_timer", "ai_toggle", "back"]:
+                    if self._menu_view.settings_close_rect.collidepoint(event.pos):
+                        self._audio.play_sfx("click")
+                        self._res_dropdown_open = False
+                        self.state = GameState.MENU
+                        continue
+                    if self._res_dropdown_open:
+                        picked = False
+                        for idx, rect in self._menu_view.resolution_dropdown_rects.items():
+                            if rect.collidepoint(event.pos):
+                                self._audio.play_sfx("select")
+                                self._resolution_idx = idx
+                                self._res_dropdown_open = False
+                                self._apply_display_settings()
+                                self._save_settings()
+                                picked = True
+                                break
+                        if picked:
+                            continue
+                        res_btn = self._menu_view.settings_rects.get("resolution")
+                        if res_btn and res_btn.collidepoint(event.pos):
+                            self._audio.play_sfx("click")
+                            self._res_dropdown_open = False
+                            continue
+                        self._res_dropdown_open = False
+                    if self._menu_view.volume_slider_rect.collidepoint(event.pos):
+                        self._dragging_volume = True
+                        self._set_volume_from_x(event.pos[0])
+                        continue
+                    for key in self._menu_view.SETTINGS_KEYS:
                         rect = self._menu_view.settings_rects.get(key)
                         if rect and rect.collidepoint(event.pos):
                             self._activate_settings_option(key)
                             break
                 elif self.state == GameState.ABOUT:
-                    if self._menu_view.back_rect.collidepoint(event.pos):
+                    if self._menu_view.back_rect.collidepoint(event.pos) or self._menu_view.about_close_rect.collidepoint(event.pos):
+                        self._audio.play_sfx("click")
                         self.state = GameState.MENU
                 elif self.state == GameState.INTRO:
-                    self.reset_game()
+                    self._audio.play_sfx("confirm")
+                    self.reset_game(level=1)
+                elif self.state == GameState.QUIZ:
+                    for idx, rect in enumerate(self._quiz_view.option_rects):
+                        if rect.collidepoint(event.pos):
+                            self._submit_quiz_choice(idx)
+                            break
+                elif self.state in (GameState.GAME_OVER, GameState.WIN):
+                    if self._end_close_rect.collidepoint(event.pos):
+                        self._audio.play_sfx("click")
+                        self.state = GameState.MENU
+                        continue
+                    for key, rect in self._end_buttons.items():
+                        if rect.collidepoint(event.pos):
+                            self._audio.play_sfx("confirm" if key in ("next", "retry") else "click")
+                            if key == "next" and self.state == GameState.WIN and self._current_level < 10:
+                                self.reset_game(level=self._current_level + 1)
+                            elif key == "retry":
+                                self.reset_game()
+                            elif key == "menu":
+                                self.state = GameState.MENU
+                            break
+
+            if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                if self._dragging_volume:
+                    self._dragging_volume = False
+                    self._save_settings()
+
+            if event.type == pygame.MOUSEWHEEL and self.state == GameState.SETTINGS:
+                if event.y != 0:
+                    step = 1 if event.y > 0 else -1
+                    cur_key = self._menu_view.SETTINGS_KEYS[self._settings_selected_index]
+                    if cur_key != "back":
+                        self._activate_settings_option(cur_key, step=step)
 
             if event.type == pygame.KEYDOWN:
                 # --- State: MENU ---
@@ -306,10 +580,12 @@ class Game:
                         self._menu_selected_index = (self._menu_selected_index - 1) % num_opts
                         if self._menu_view.MENU_OPTIONS[self._menu_selected_index][0] == "continue" and not self._has_played:
                             self._menu_selected_index = (self._menu_selected_index - 1) % num_opts
+                        self._audio.play_sfx("select")
                     elif event.key in (pygame.K_DOWN, pygame.K_s):
                         self._menu_selected_index = (self._menu_selected_index + 1) % num_opts
                         if self._menu_view.MENU_OPTIONS[self._menu_selected_index][0] == "continue" and not self._has_played:
                             self._menu_selected_index = (self._menu_selected_index + 1) % num_opts
+                        self._audio.play_sfx("select")
                     elif event.key in (pygame.K_SPACE, pygame.K_RETURN):
                         key = self._menu_view.MENU_OPTIONS[self._menu_selected_index][0]
                         self._activate_menu_option(key)
@@ -347,29 +623,23 @@ class Game:
                         self.state = GameState.MENU
 
                 # --- State: SETTINGS ---
-                elif self.state == GameState.LEVEL_SELECT:
-                    for lvl, rect in self._menu_view.level_rects.items():
-                        if rect.collidepoint(event.pos):
-                            self._selected_level = lvl
-                elif self.state == GameState.LEVEL_SELECT:
-                    if self._menu_view.back_rect.collidepoint(event.pos):
-                        self.state = GameState.MENU
-                    else:
-                        for lvl, rect in self._menu_view.level_rects.items():
-                            if lvl <= self._unlocked_level and rect.collidepoint(event.pos):
-                                self._selected_level = lvl
-                                self.reset_game(level=lvl)
-                                break
                 elif self.state == GameState.SETTINGS:
-                    setting_keys = ["deadline", "quiz_timer", "ai_toggle", "back"]
+                    setting_keys = self._menu_view.SETTINGS_KEYS
                     if event.key in (pygame.K_UP, pygame.K_w):
                         self._settings_selected_index = (self._settings_selected_index - 1) % len(setting_keys)
                     elif event.key in (pygame.K_DOWN, pygame.K_s):
                         self._settings_selected_index = (self._settings_selected_index + 1) % len(setting_keys)
-                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_RIGHT, pygame.K_d):
-                        self._activate_settings_option(setting_keys[self._settings_selected_index])
+                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        self._activate_settings_option(setting_keys[self._settings_selected_index], step=0)
+                    elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                        self._activate_settings_option(setting_keys[self._settings_selected_index], step=1)
+                    elif event.key in (pygame.K_LEFT, pygame.K_a):
+                        self._activate_settings_option(setting_keys[self._settings_selected_index], step=-1)
                     elif event.key == pygame.K_ESCAPE:
-                        self.state = GameState.MENU
+                        if self._res_dropdown_open:
+                            self._res_dropdown_open = False
+                        else:
+                            self.state = GameState.MENU
 
                 # --- State: ABOUT / HOW TO PLAY ---
                 elif self.state in (GameState.ABOUT, GameState.HOW_TO_PLAY):
@@ -379,20 +649,28 @@ class Game:
                 # --- State: INTRO (Comic Cutscene) ---
                 elif self.state == GameState.INTRO:
                     if event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_ESCAPE):
-                        self.reset_game()
+                        self.reset_game(level=1)
 
                 # --- State: PLAYING ---
                 elif self.state == GameState.PLAYING:
                     if event.key in (pygame.K_a, pygame.K_LEFT):
+                        prev_lane = self._player.lane
                         self._player.move_left()
+                        if self._player.lane != prev_lane:
+                            self._audio.play_sfx("swipe")
                     elif event.key in (pygame.K_d, pygame.K_RIGHT):
+                        prev_lane = self._player.lane
                         self._player.move_right()
+                        if self._player.lane != prev_lane:
+                            self._audio.play_sfx("swipe")
                     elif event.key == pygame.K_p:
+                        self._audio.play_sfx("click")
                         self.state = GameState.PAUSE
 
                 # --- State: PAUSE ---
                 elif self.state == GameState.PAUSE:
                     if event.key in (pygame.K_p, pygame.K_SPACE, pygame.K_ESCAPE):
+                        self._audio.play_sfx("click")
                         self.state = GameState.PLAYING
 
                 # --- State: QUIZ (Challenge Mode) ---
@@ -409,20 +687,13 @@ class Game:
                         choice = 3
 
                     if choice is not None:
-                        is_correct = self.quiz_manager.check_answer(choice)
-                        self._save_manager.record_quiz(is_correct)
-                        if is_correct:
-                            self._player.add_score(100)
-                            # Resume running!
-                            self.state = GameState.PLAYING
-                        else:
-                            # Wrong answer -> Game Over
-                            self._game_over_reason = "Jawaban kuis salah! Tugas gagal dikumpulkan tepat waktu."
-                            self.state = GameState.GAME_OVER
+                        self._submit_quiz_choice(choice)
 
                 # --- State: GAME_OVER / WIN ---
                 elif self.state in (GameState.GAME_OVER, GameState.WIN):
-                    if event.key == pygame.K_r:
+                    if self.state == GameState.WIN and self._current_level < 10 and event.key in (pygame.K_n, pygame.K_RETURN, pygame.K_SPACE):
+                        self.reset_game(level=self._current_level + 1)
+                    elif event.key == pygame.K_r:
                         self.reset_game()
                     elif event.key == pygame.K_m:
                         self.state = GameState.MENU
@@ -439,15 +710,39 @@ class Game:
             if self._ai_enabled:
                 self._check_ai_connectivity()
 
+        if self.state != self._last_audio_state:
+            if self._last_audio_state in (GameState.INTRO, GameState.GAME_OVER, GameState.WIN):
+                self._audio.stop_scene_sfx()
+            if self.state == GameState.GAME_OVER:
+                self._audio.play_bgm("bad_ending")
+                self._audio.play_sfx("gameover")
+            elif self.state == GameState.WIN:
+                self._audio.play_bgm("good_ending")
+                self._audio.play_sfx("win")
+            elif self.state in (GameState.PLAYING, GameState.QUIZ, GameState.PAUSE):
+                self._audio.play_bgm("running")
+            else:
+                self._audio.play_bgm("menu")
+            self._last_audio_state = self.state
+        self._audio.update(dt)
+
         if self.state in (GameState.MENU, GameState.LEVEL_SELECT, GameState.SETTINGS, GameState.ABOUT):
             self._menu_view.update(dt)
 
         if self.state == GameState.INTRO:
+            intro_sfx = ("scene_cat", "scene_huh", "scene_gasp", "scene_phone")
+            while (
+                self._intro_slide_sfx_idx < len(intro_sfx)
+                and self._intro_view._elapsed >= self._intro_slide_sfx_idx * self._intro_view.STEP_INTERVAL
+            ):
+                self._audio.play_sfx(intro_sfx[self._intro_slide_sfx_idx])
+                self._intro_slide_sfx_idx += 1
             if self._intro_view.update(dt):
                 self.reset_game(level=1)
             return
 
         if self.state == GameState.PLAYING:
+            self._hud_view.update(dt)
             # 1. Update Deadline Timer
             self.__remaining_time -= dt
             if self.__remaining_time <= 0:
@@ -473,11 +768,12 @@ class Game:
                 self.state = GameState.WIN
                 return
 
-            # 3. Spawn Obstacles (NPCs and PowerUps)
+            # 3. Spawn Obstacles (NPCs and PowerUps) until final approach
             self._spawn_timer += dt
             if self._spawn_timer >= 1.6:
                 self._spawn_timer = 0.0
-                self._spawn_corridor_item()
+                if self.__progress < 88.0:
+                    self._spawn_corridor_item()
 
             # 4. Update NPCs & PowerUps
             for npc in self._npcs:
@@ -493,11 +789,35 @@ class Game:
             self.check_collision()
 
         elif self.state == GameState.QUIZ:
+            # Deadline keeps ticking during quiz to create urgency
+            self.__remaining_time -= dt
+            if self.__remaining_time <= 0:
+                self.__remaining_time = 0.0
+                self._game_over_reason = "Waktu deadline habis saat menjawab kuis!"
+                self.state = GameState.GAME_OVER
+                return
+
             # Countdown quiz timer
             self.quiz_manager.update_timer(dt)
             if self.quiz_manager.is_time_up:
                 self._game_over_reason = "Waktu menjawab kuis habis! Dosen meninggalkan ruangan."
                 self.state = GameState.GAME_OVER
+
+        elif self.state in (GameState.GAME_OVER, GameState.WIN):
+            if self._end_anim_state != self.state:
+                self._end_anim_state = self.state
+                self._end_anim_elapsed = 0.0
+                self._end_slide_sfx_idx = 0
+            else:
+                self._end_anim_elapsed += dt
+            end_sfx = (
+                ("scene_whoosh", "scene_cat", "scene_pop")
+                if self.state == GameState.WIN
+                else ("scene_whoosh", "scene_cat", "scene_gasp")
+            )
+            while self._end_slide_sfx_idx < len(end_sfx) and self._end_anim_elapsed >= self._end_slide_sfx_idx * 0.75:
+                self._audio.play_sfx(end_sfx[self._end_slide_sfx_idx])
+                self._end_slide_sfx_idx += 1
 
     def _spawn_corridor_item(self) -> None:
         """Spawns an NPC or PowerUp at a random lane near the horizon."""
@@ -525,26 +845,31 @@ class Game:
         - npc.interact(quiz_manager)
         - powerup.apply_effect(player)
         """
-        player_y = self._player.y
-        hit_range_y = 38.0
+        player_y, player_lane = self._corridor_view.get_player_logical_pos(self._player, self.__progress)
+        hit_range_y = 22.0
+        hit_range_lane = 0.42
 
         # Check collision with NPCs
         for npc in self._npcs:
-            if npc.is_active and npc.lane == self._player.lane:
+            if npc.is_active and abs(float(npc.lane) - player_lane) < hit_range_lane:
                 if abs(npc.y - player_y) < hit_range_y:
-                    self._current_interact_source = f"{npc.name} ({npc.role})"
+                    self._current_interact_is_student = isinstance(npc, Student)
+                    bonus_tag = " [+8s Deadline]" if self._current_interact_is_student else ""
+                    self._current_interact_source = f"{npc.name} ({npc.role}){bonus_tag}"
                     # Polymorphic interaction!
                     npc.interact(self.quiz_manager)
+                    self._audio.play_sfx("quiz_alert")
                     self.state = GameState.QUIZ
                     return
 
         # Check collision with PowerUps
         for p in self._powerups:
-            if p.is_active and p.lane == self._player.lane:
+            if p.is_active and abs(float(p.lane) - player_lane) < 0.45:
                 if abs(p.y - player_y) < hit_range_y:
                     # Polymorphic application of effect!
                     p.apply_effect(self._player)
                     self._player.add_score(25)
+                    self._audio.play_sfx("reward" if isinstance(p, SpeedBoost) else "deny")
 
     def draw(self) -> None:
         """Renders game visuals according to the current state."""
@@ -566,7 +891,7 @@ class Game:
                 self._corridor_view.draw_npc(npc)
 
             # Draw Player
-            self._corridor_view.draw_player(self._player)
+            self._corridor_view.draw_player(self._player, self.__progress)
 
             # Draw HUD
             self._hud_view.draw_hud(
@@ -576,6 +901,8 @@ class Game:
                 ai_online=self._ai_online,
                 ai_model=getattr(self._ai_service, "model_name", "AI"),
                 fps=self._clock.get_fps(),
+                level=self._current_level,
+                max_level=self._save_manager.MAX_LEVEL,
             )
 
             # Overlay: Quiz Modal
@@ -585,6 +912,8 @@ class Game:
                     quiz_timer=self.quiz_manager.quiz_timer,
                     quiz_duration=self.quiz_manager.quiz_duration,
                     interact_source_name=self._current_interact_source,
+                    hovered_index=self._quiz_hovered_index,
+                    remaining_time=self.__remaining_time,
                 )
 
             # Overlay: Pause Banner
@@ -604,6 +933,8 @@ class Game:
                 selected_level=self._selected_level,
                 unlocked_level=self._unlocked_level,
                 level_records=self._save_manager.levels,
+                menu_selected_index=self._menu_selected_index,
+                has_played=self._has_played,
             )
 
         elif self.state == GameState.INTRO:
@@ -612,15 +943,23 @@ class Game:
         elif self.state == GameState.SETTINGS:
             self._menu_view.draw_settings(
                 selected_index=self._settings_selected_index,
-                deadline_seconds=self._deadline_options[self._deadline_idx],
-                quiz_duration=self._quiz_duration_options[self._quiz_duration_idx],
                 ai_enabled=self._ai_enabled,
                 ai_online=self._ai_online,
+                display_mode=self._display_modes[self._display_mode_idx],
+                resolution=self._resolution_options[self._resolution_idx],
+                volume=self._volume_options[self._volume_idx],
+                res_dropdown_open=self._res_dropdown_open,
+                res_options=self._resolution_options,
+                res_hovered_idx=self._res_dropdown_hovered,
+                menu_selected_index=self._menu_selected_index,
+                has_played=self._has_played,
             )
 
         elif self.state == GameState.ABOUT:
             self._menu_view.draw_about(
                 ai_model=getattr(self._ai_service, "model_name", "qwen3:4b"),
+                menu_selected_index=self._menu_selected_index,
+                has_played=self._has_played,
             )
 
         elif self.state == GameState.HOW_TO_PLAY:
@@ -705,37 +1044,161 @@ class Game:
         c_surf = self._font_sub.render("Tekan [ P ] atau [ SPACE ] untuk Melanjutkan", True, (255, 255, 255))
         self._screen.blit(c_surf, c_surf.get_rect(center=(w // 2, h // 2 + 30)))
 
-    def _draw_game_over_screen(self) -> None:
+    def _ensure_end_panels_scaled(self, w: int, h: int) -> None:
+        if (w, h) == self._end_scenes_size:
+            return
+        self._end_scenes_size = (w, h)
+        self._end_panels_scaled.clear()
+        sx, sy = w / 1920.0, h / 1080.0
+        for key, raw_list in self._end_panels_raw.items():
+            scaled_list = []
+            for raw_surf, (px, py, pw, ph, direction) in zip(raw_list, self._end_panel_specs):
+                tx = int(round(px * sx))
+                ty = int(round(py * sy))
+                tw = max(1, int(round(pw * sx)))
+                th = max(1, int(round(ph * sy)))
+                scaled_list.append((pygame.transform.smoothscale(raw_surf, (tw, th)), pygame.Rect(tx, ty, tw, th), direction))
+            self._end_panels_scaled[key] = scaled_list
+
+    def _draw_end_card(
+        self,
+        scene_key: str,
+        header_label: str,
+        title_text: str,
+        subtitle_text: str,
+        stats_text: str,
+        buttons: list[tuple[str, str]],
+        header_color: tuple,
+        title_color: tuple,
+        subtitle_color: tuple,
+    ) -> None:
         w, h = self._screen.get_width(), self._screen.get_height()
-        self._screen.fill((28, 14, 20))
+        self._screen.fill((0, 0, 0))
+        self._ensure_end_panels_scaled(w, h)
 
-        title = self._font_title.render("💀 GAME OVER", True, (255, 80, 80))
-        self._screen.blit(title, title.get_rect(center=(w // 2, h // 2 - 100)))
+        slide_dur = 0.55
+        step_interval = 0.75
+        fade_start = 2 * step_interval + slide_dur
+        fade_dur = 0.55
+        elapsed = self._end_anim_elapsed
 
-        reason_surf = self._font_sub.render(self._game_over_reason, True, (255, 180, 180))
-        self._screen.blit(reason_surf, reason_surf.get_rect(center=(w // 2, h // 2 - 40)))
+        panels = self._end_panels_scaled.get(scene_key, [])
+        for idx, (surf, target_rect, direction) in enumerate(panels):
+            t_panel = elapsed - idx * step_interval
+            if t_panel < 0.0:
+                continue
+            raw_t = min(1.0, t_panel / slide_dur)
+            eased = 1.0 - (1.0 - raw_t) ** 3
+            offset_dist = (w + target_rect.width) * (1.0 - eased) * direction
+            self._screen.blit(surf, (int(target_rect.x + offset_dist), target_rect.y))
 
-        score_text = f"Total Skor: {self._player.get_score()}  |  Progress: {int(self.__progress)}%"
-        score_surf = self._font_sub.render(score_text, True, (255, 215, 0))
-        self._screen.blit(score_surf, score_surf.get_rect(center=(w // 2, h // 2 + 10)))
+        # Fade in the retro OS end_window card after the 3 panels finish sliding
+        self._end_buttons.clear()
+        self._end_close_rect = pygame.Rect(0, 0, 0, 0)
+        if elapsed < fade_start:
+            return
+        fade_t = min(1.0, (elapsed - fade_start) / fade_dur)
+        fade_alpha = int(255 * fade_t)
 
-        retry_surf = self._font_body.render("Tekan [ R ] untuk Coba Lagi   |   [ M ] Kembali ke Menu", True, (230, 230, 240))
-        self._screen.blit(retry_surf, retry_surf.get_rect(center=(w // 2, h // 2 + 80)))
+        card_w = min(int(w * 0.72), 680)
+        card_h = 220
+        cx = (w - card_w) // 2
+        cy = h - card_h - 24
+        titlebar_h = int(card_h * 0.125)
+
+        card_surf = pygame.Surface((card_w, card_h), pygame.SRCALPHA)
+        if self._end_win_raw is not None:
+            if self._end_win_size != (card_w, card_h):
+                self._end_win_scaled = pygame.transform.scale(self._end_win_raw, (card_w, card_h))
+                self._end_win_size = (card_w, card_h)
+            card_surf.blit(self._end_win_scaled, (0, 0))
+        else:
+            card_surf.fill((*Palette.PANEL_BODY, 205))
+            pygame.draw.rect(card_surf, Palette.STEEL_BLUE, (0, 0, card_w, titlebar_h))
+            pygame.draw.rect(card_surf, Palette.BTN_BORDER, (0, 0, card_w, card_h), width=2)
+
+        self._end_close_rect = pygame.Rect(cx + card_w - 40, cy, 40, titlebar_h)
+        bar_surf = self._font_body.render(f"{header_label}  -  {title_text}", True, (242, 248, 252))
+        card_surf.blit(bar_surf, bar_surf.get_rect(midleft=(12, titlebar_h // 2)))
+
+        sub_color = (24, 118, 66) if scene_key == "win" else (168, 42, 52)
+        sub_surf = self._font_sub.render(subtitle_text, True, sub_color)
+        card_surf.blit(sub_surf, sub_surf.get_rect(center=(card_w // 2, titlebar_h + 36)))
+
+        stats_surf = self._font_body.render(stats_text, True, Palette.NAVY_DARK)
+        card_surf.blit(stats_surf, stats_surf.get_rect(center=(card_w // 2, titlebar_h + 70)))
+
+        # Retro OS pixel-bevel action buttons matching MENU.EXE / LEVEL.EXE / SETTINGS.EXE
+        btn_gap = 14
+        btn_h = 40
+        btn_w = min(200, (card_w - 72 - btn_gap * (len(buttons) - 1)) // max(1, len(buttons)))
+        total_w = len(buttons) * btn_w + (len(buttons) - 1) * btn_gap
+        start_x = card_w // 2 - total_w // 2
+        btn_y = card_h - 60
+        b = 2
+
+        for idx, (key, label) in enumerate(buttons):
+            lr = pygame.Rect(start_x + idx * (btn_w + btn_gap), btn_y, btn_w, btn_h)
+            self._end_buttons[key] = pygame.Rect(cx + lr.x, cy + lr.y, btn_w, btn_h)
+            is_hov = (key == self._end_hovered_key)
+            is_primary = (key == "next")
+
+            pygame.draw.rect(card_surf, Palette.BTN_DROP_SHADOW, lr.move(b, b))
+            pygame.draw.rect(card_surf, Palette.BTN_BG, lr)
+            pygame.draw.line(card_surf, Palette.BTN_HIGHLIGHT, (lr.left, lr.top), (lr.right - 1, lr.top), b)
+            pygame.draw.line(card_surf, Palette.BTN_HIGHLIGHT, (lr.left, lr.top), (lr.left, lr.bottom - 1), b)
+            pygame.draw.line(card_surf, Palette.BTN_SHADOW, (lr.left, lr.bottom - b), (lr.right - 1, lr.bottom - b), b)
+            pygame.draw.line(card_surf, Palette.BTN_SHADOW, (lr.right - b, lr.top), (lr.right - b, lr.bottom - 1), b)
+
+            if is_hov or is_primary:
+                ov = pygame.Surface(lr.size, pygame.SRCALPHA)
+                ov.fill((76, 127, 163, 70 if is_hov else 40))
+                card_surf.blit(ov, lr.topleft)
+            if is_primary:
+                pygame.draw.rect(card_surf, Palette.WIN_ACCENT, (lr.left + b, lr.top + b, 4, lr.height - 2 * b))
+
+            pygame.draw.rect(card_surf, Palette.STEEL_BLUE if (is_hov or is_primary) else Palette.BTN_BORDER, lr, width=b if is_hov else 1)
+            lbl_surf = self._font_body.render(label, True, Palette.NAVY_DARK if (is_hov or is_primary) else Palette.BTN_TEXT)
+            card_surf.blit(lbl_surf, lbl_surf.get_rect(center=lr.center))
+
+        if fade_alpha < 255:
+            card_surf.set_alpha(fade_alpha)
+        self._screen.blit(card_surf, (cx, cy))
+
+    def _draw_game_over_screen(self) -> None:
+        self._draw_end_card(
+            scene_key="lose",
+            header_label="SUBMISSION_FAILED.EXE",
+            title_text="GAME OVER",
+            subtitle_text=self._game_over_reason,
+            stats_text=f"Level {self._current_level}  |  Skor: {self._player.get_score()}  |  Progress: {int(self.__progress)}%",
+            buttons=[("retry", "Coba Lagi [R]"), ("menu", "Menu [M]")],
+            header_color=Palette.LOSE_ACCENT,
+            title_color=Palette.LOSE_ACCENT,
+            subtitle_color=Palette.LOSE_TEXT,
+        )
 
     def _draw_win_screen(self) -> None:
-        w, h = self._screen.get_width(), self._screen.get_height()
-        self._screen.fill((16, 32, 24))
+        if self._current_level < 10:
+            sub = f"Level {self._current_level} selesai! Level {self._current_level + 1} terbuka."
+            buttons = [
+                ("next", f"Lanjut Lvl {self._current_level + 1} [N]"),
+                ("retry", "Ulangi [R]"),
+                ("menu", "Menu [M]"),
+            ]
+        else:
+            sub = "TAMAT! Semua 10 Level berhasil diselesaikan!"
+            buttons = [("retry", "Main Lagi [R]"), ("menu", "Menu [M]")]
 
-        title = self._font_title.render("🎉 TUGAS BERHASIL DIKUMPULKAN!", True, (80, 240, 140))
-        self._screen.blit(title, title.get_rect(center=(w // 2, h // 2 - 100)))
-
-        sub = self._font_sub.render("Selamat! Anda berhasil mencapai Ruang Dosen tepat waktu!", True, (220, 255, 230))
-        self._screen.blit(sub, sub.get_rect(center=(w // 2, h // 2 - 45)))
-
-        stats_text = f"Skor Akhir: {self._player.get_score()}  |  Sisa Waktu: {self.__remaining_time:.1f}s"
-        stats_surf = self._font_sub.render(stats_text, True, (255, 215, 0))
-        self._screen.blit(stats_surf, stats_surf.get_rect(center=(w // 2, h // 2 + 10)))
-
-        action_surf = self._font_body.render("Tekan [ R ] untuk Main Lagi   |   [ M ] Kembali ke Menu", True, (230, 230, 240))
-        self._screen.blit(action_surf, action_surf.get_rect(center=(w // 2, h // 2 + 80)))
+        self._draw_end_card(
+            scene_key="win",
+            header_label="SUBMISSION_OK.EXE",
+            title_text="TUGAS DIKUMPULKAN!",
+            subtitle_text=sub,
+            stats_text=f"Level {self._current_level}  |  Skor: {self._player.get_score()}  |  Sisa Waktu: {self.__remaining_time:.1f}s",
+            buttons=buttons,
+            header_color=Palette.WIN_ACCENT,
+            title_color=Palette.WIN_TEXT,
+            subtitle_color=Palette.SKY_WHITE,
+        )
 

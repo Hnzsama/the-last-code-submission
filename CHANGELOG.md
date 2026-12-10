@@ -2,6 +2,28 @@
 
 All notable changes to **The Last Code Submissions** are documented in this file.
 
+## [2026-12-02]
+
+### Added
+- **Retro OS Sub-Menu Windows**: Added `assets/level_window.png` (`LEVEL.EXE`) and `assets/ui/settings_window.png` (`SETTINGS.EXE`) with clickable close (`X`) buttons (`level_close_rect`, `settings_close_rect`), plus folder lock/unlock icons (`assets/ui/folder_locked.png`, `assets/ui/folder_unlocked.png`) for Level 1–10 selection (`MenuView`).
+- **Powerup Orb Icons**: Added `assets/powerups/speed_up.png` and `assets/powerups/slow_down.png` rendered inside pulsing, translucent floating orbs with floor shadows (`CorridorView.draw_powerup`).
+- **Display & Audio Settings (`Game`, `SaveManager`, `MenuView`)**: Added `Fullscreen` (`ON/OFF`), `Resolusi` dropdown (`1024x720`–`1920x1080`), and `Volume Audio` slider (`0%–100%`) with arrow-key (`◀/▶`), mousewheel, and click/slider controls; enabled Windows DPI awareness (`SetProcessDPIAware`) for sharp rendering.
+- **Next Level Progression (`Game`)**: Added clickable `Lanjut Lvl X [N]` button and `[N]` / `[Enter]` / `[Space]` shortcut on `WIN` screen (`_draw_end_card`).
+- **Mouse Quiz & End-Screen Interaction (`QuizView`, `Game`)**: Added option hover highlights, click-to-answer in `GameState.QUIZ`, clickable end-screen buttons, and hand-cursor feedback (`_update_mouse_cursor`).
+- **Quiz Deadline Urgency & Student Bonus (`Game`, `QuizView`, `HUDView`)**: Deadline now keeps ticking during `GameState.QUIZ` (displayed live inside `QuizView`); answering `Student` quizzes correctly awards `+8.0s` deadline with a floating `+8s!` HUD pulse animation (`HUDView.trigger_deadline_bonus`), while `Professor` quizzes award `+150` score only. Level deadlines are now balanced per level so Levels 1–10 are completable without RNG buffs.
+
+### Changed
+- **3D Perspective Corridor & Finish Smoothness (`CorridorView`)**: Added 4-level mipmaps for `floor.png` / `wall.png`, continuous `_scroll_dist` (eliminating wrap-around blinking), 3D perspective ceiling with receding light strips, horizon depth fog + corner ambient occlusion, `1/z` entity depth projection (`_logical_to_screen_y`), and cross-faded finish door + smoothstep player entry (`progress >= 75%`).
+- **Palette-Matched End Screens & Quiz UI (`Palette`, `Game`, `QuizView`)**: Styled `WIN` (`SUBMISSION_OK.EXE`), `GAME_OVER` (`SUBMISSION_FAILED.EXE`), and `QUIZ.EXE` modal using `Palette` colors; replaced missing `"sans-serif"`/`"monospace"` fonts with `segoeui,tahoma,arial` and `consolas,couriernew,arial`.
+- **Settings Cleanup**: Removed player-editable deadline/quiz timer options from Settings (now managed per level difficulty) and aligned Settings hover/selected styling with Level Select.
+
+### Fixed
+- **Main Menu Buttons Visibility**: Kept `MENU.EXE` buttons visible (dimmed beneath modal overlay) and clickable when `LEVEL_SELECT`, `SETTINGS`, or `ABOUT` is open (`MenuView._draw_right_menu`, `Game`).
+- **Player Grounding & Hitbox Sync**: Compensated `20%` bottom transparent padding in `playerRun.gif` so the MC's feet touch the floor shadow, removed the `MAHASISWA` tag above the MC, synced `Player._y = 650.0` with visual feet, and tightened `hit_range_y` to `22.0` (`Player`, `CorridorView`, `Game`).
+- **Git Ignore**: Added AI agent, plugin, skill, and `graphify-out/` ignore rules to `.gitignore`.
+
+---
+
 ## [2026-11-26]
 
 ### Added
