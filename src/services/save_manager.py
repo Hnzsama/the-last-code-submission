@@ -42,7 +42,7 @@ class SaveManager:
                 "quiz_duration": 15,
                 "ai_enabled": True,
                 "fullscreen": False,
-                "display_mode": "windowed",
+                "display_mode": "borderless",
                 "resolution": [1024, 720],
                 "volume": 80,
             },
@@ -194,11 +194,11 @@ class SaveManager:
         quiz_duration: int,
         ai_enabled: bool,
         fullscreen: bool = False,
-        display_mode: str = "windowed",
+        display_mode: str = "borderless",
         resolution: list[int] | None = None,
         volume: int = 80,
     ) -> None:
-        dm = display_mode if display_mode in ("windowed", "fullscreen", "borderless") else ("fullscreen" if fullscreen else "windowed")
+        dm = display_mode if display_mode in ("windowed", "fullscreen", "borderless") else ("fullscreen" if fullscreen else "borderless")
         self._data["settings"] = {
             "deadline_seconds": int(deadline_seconds),
             "quiz_duration": int(quiz_duration),

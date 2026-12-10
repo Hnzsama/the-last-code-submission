@@ -644,33 +644,37 @@ class CorridorView:
                 pygame.draw.rect(self._screen, (140, 82, 42), door_rect, border_radius=4)
                 pygame.draw.rect(self._screen, Palette.CREAM_GOLD, door_rect, width=2, border_radius=4)
 
+    def get_player_logical_pos(self, player: Player, progress: float) -> Tuple[float, float]:
+        """Returns (logical_y, visual_lane) of the player, following finish-line run-up."""
+        vis_lane = player.visual_lane
+        if progress >= 90.0:
+            finish_t = max(0.0, min(1.0, (progress - 90.0) / 10.0))
+            ease_t = finish_t * finish_t * (3.0 - 2.0 * finish_t)
+            logical_y = player.y + (self._logical_horizon_y - player.y) * finish_t
+            lane_f = vis_lane + (1.0 - vis_lane) * ease_t
+            return logical_y, lane_f
+        return player.y, vis_lane
+
     def draw_player(self, player: Player, progress: float = 0.0) -> None:
         """Renders the animated player character, running toward the open door near 100%."""
         _, screen_h, center_x, horizon_y, bottom_y, w_horizon, w_bottom = self._get_geometry()
         scale_y = screen_h / 720.0
 
         vis_lane = player.visual_lane
+        logical_y, lane_f = self.get_player_logical_pos(player, progress)
+        feet_y = self._logical_to_screen_y(logical_y)
+        t_pos = max(0.0, min(1.0, (feet_y - horizon_y) / max(1.0, bottom_y - horizon_y)))
+        corridor_w = w_horizon + (w_bottom - w_horizon) * t_pos
+        px = center_x + (lane_f - 1.0) * (corridor_w / 3.0)
 
         # Near finish (>= 90%), player runs forward in 1/z perspective toward the open door
         if progress >= 90.0:
-            finish_t = max(0.0, min(1.0, (progress - 90.0) / 10.0))
-            ease_t = finish_t * finish_t * (3.0 - 2.0 * finish_t)
-            logical_y = player.y + (self._logical_horizon_y - player.y) * finish_t
-            feet_y = self._logical_to_screen_y(logical_y)
-            t_pos = max(0.0, min(1.0, (feet_y - horizon_y) / max(1.0, bottom_y - horizon_y)))
             persp_t = max(0.28, 0.28 + 0.72 * t_pos)
-            corridor_w = w_horizon + (w_bottom - w_horizon) * t_pos
-            lane_f = vis_lane + (1.0 - vis_lane) * ease_t
-            px = center_x + (lane_f - 1.0) * (corridor_w / 3.0)
             entry_alpha = int(255 * max(0.0, min(1.0, (100.0 - progress) / 2.0))) if progress >= 98.0 else 255
             lean_deg = 0.0
             hop_y = 0.0
         else:
             persp_t = 1.0
-            feet_y = self._logical_to_screen_y(player.y)
-            t_pos = max(0.0, min(1.0, (feet_y - horizon_y) / max(1.0, bottom_y - horizon_y)))
-            corridor_w = w_horizon + (w_bottom - w_horizon) * t_pos
-            px = center_x + (vis_lane - 1.0) * (corridor_w / 3.0)
             entry_alpha = 255
             lane_diff = vis_lane - float(player.lane)
             lean_deg = max(-7.0, min(7.0, lane_diff * 10.0))
