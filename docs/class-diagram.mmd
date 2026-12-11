@@ -1,0 +1,223 @@
+classDiagram
+    direction TB
+
+    class Game {
+        +GameState state
+        -Player _player
+        -List~NPC~ _npcs
+        -List~PowerUp~ _powerups
+        +QuizManager quiz_manager
+        -BaseAIService _ai_service
+        -float __remaining_time
+        -float __progress
+        +run()
+        +handle_input()
+        +update(dt)
+        +draw()
+        +reset_game(level)
+        +check_collision()
+    }
+
+    class GameState {
+        <<enumeration>>
+        MENU
+        LEVEL_SELECT
+        INTRO
+        PLAYING
+        QUIZ
+        PAUSE
+        HOW_TO_PLAY
+        SETTINGS
+        ABOUT
+        GAME_OVER
+        WIN
+    }
+
+    class Player {
+        -int __score
+        #int _lane
+        #float _speed
+        +get_score() int
+        +add_score(amount)
+        +set_speed(speed)
+        +move_left()
+        +move_right()
+        +activate_speed_modifier(delta, duration, is_buff)
+        +update(dt)
+    }
+
+    class NPC {
+        <<abstract>>
+        #int _lane
+        #float _y
+        #float _speed
+        #bool _is_active
+        +update(dt)
+        +interact(quiz_manager)*
+    }
+
+    class Student {
+        +interact(quiz_manager)
+    }
+
+    class Professor {
+        -int _frame_index
+        +update(dt)
+        +interact(quiz_manager)
+    }
+
+    class PowerUp {
+        <<abstract>>
+        #int _lane
+        #float _y
+        #float _speed
+        #bool _is_active
+        +update(dt)
+        +apply_effect(player)*
+    }
+
+    class SpeedBoost {
+        -float _boost_amount
+        -float _duration
+        +apply_effect(player) str
+    }
+
+    class SlowDown {
+        -float _slow_amount
+        -float _duration
+        +apply_effect(player) str
+    }
+
+    class Question {
+        -str _question_text
+        -List~str~ _options
+        -int _correct_answer
+        -str _category
+        -QuestionType _question_type
+        -str _code_snippet
+        +is_correct(choice) bool
+    }
+
+    class QuestionType {
+        <<enumeration>>
+        PILIHAN_GANDA
+        PEMAHAMAN
+        NGODING
+    }
+
+    class QuizManager {
+        -List~Question~ _questions
+        -Question _current_question
+        -float _quiz_timer
+        -BaseAIService _ai_service
+        -List~Question~ _ai_question_queue
+        +start_quiz(category) Question
+        +get_random_question(category) Question
+        +check_answer(choice) bool
+        +update_timer(dt)
+    }
+
+    class BaseAIService {
+        <<abstract>>
+        +fetch_question_async(category, question_type)*
+        +check_health() bool*
+        +is_loading bool
+    }
+
+    class OllamaAIService {
+        -str _base_url
+        -str _model
+        +fetch_question_sync(category, question_type) Question
+        +fetch_question_async(category, question_type)
+        +check_health() bool
+    }
+
+    class MockAIService {
+        +fetch_question_async(category, question_type)
+        +check_health() bool
+    }
+
+    class SaveManager {
+        -Path _save_path
+        -Dict _data
+        +load()
+        +save()
+        +record_attempt(level)
+        +record_quiz(is_correct)
+        +record_win(level, score, time_left)
+        +update_settings(...)
+    }
+
+    class AudioManager {
+        -Path _assets_dir
+        -float _volume
+        +play_sfx(name)
+        +play_bgm(group)
+        +stop_bgm(fade_ms)
+        +update(dt)
+        +set_volume(volume)
+    }
+
+    class CorridorView {
+        +render_corridor(progress, dt, player_speed)
+        +draw_player(player, progress)
+        +draw_npc(npc)
+        +draw_powerup(powerup)
+    }
+
+    class HUDView {
+        +update(dt)
+        +draw_hud(player, remaining_time, progress, ...)
+    }
+
+    class QuizView {
+        +draw_quiz_modal(question, quiz_timer, quiz_duration, ...)
+    }
+
+    class MenuView {
+        +update(dt)
+        +draw_main_menu(...)
+        +draw_level_select(...)
+        +draw_settings(...)
+        +draw_about(...)
+    }
+
+    class IntroView {
+        +reset()
+        +update(dt) bool
+        +draw()
+    }
+
+    NPC <|-- Student
+    NPC <|-- Professor
+    PowerUp <|-- SpeedBoost
+    PowerUp <|-- SlowDown
+    BaseAIService <|-- OllamaAIService
+    BaseAIService <|-- MockAIService
+
+    Game --> GameState : state
+    Game *-- Player : current player
+    Game *-- "0..*" NPC : spawns and updates
+    Game *-- "0..*" PowerUp : spawns and updates
+    Game *-- QuizManager
+    Game *-- SaveManager
+    Game *-- AudioManager
+    Game *-- CorridorView
+    Game *-- HUDView
+    Game *-- QuizView
+    Game *-- MenuView
+    Game *-- IntroView
+
+    QuizManager o-- "0..*" Question : bank and AI queue
+    QuizManager --> "0..1" Question : current question
+    QuizManager --> BaseAIService : optional AI provider
+    Question --> QuestionType
+    Student ..> QuizManager : starts dasar quiz
+    Professor ..> QuizManager : starts lanjutan quiz
+    SpeedBoost ..> Player : applies temporary speed increase
+    SlowDown ..> Player : applies temporary speed decrease
+    CorridorView ..> Player : draws
+    CorridorView ..> NPC : draws
+    CorridorView ..> PowerUp : draws
+    HUDView ..> Player : reads score and status
+    QuizView ..> Question : displays
