@@ -1,4 +1,4 @@
-# 🏃 Kampus Runner: Deadline Tugas Dosen (2D Forward Perspective Runner)
+# THE LAST CODE SUBMISSION (2D Forward Perspective Runner)
 
 Game edukasi berbasis **2D Forward Perspective Runner** yang dikembangkan menggunakan **Python** dan **Pygame** dengan menerapkan konsep murni **Object-Oriented Programming (OOP / PBO)** serta integrasi **Ollama AI (qwen3:4b)** sebagai generator soal dan evaluator kuis Informatika secara *real-time*.
 
